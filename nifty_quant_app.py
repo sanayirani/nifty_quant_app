@@ -261,7 +261,7 @@ tv_html = f"""
   }}
 
   const s = document.createElement('script');
-  s.src = 'https://' + 'https://unpkg.com';
+  s.src = ['https:/', 'unpkg.com', 'lightweight-charts@4.2.0', 'dist', 'lightweight-charts.standalone.production.js'].join('/');
   s.onload = initChart;
   document.head.appendChild(s);
 </script>
