@@ -181,6 +181,31 @@ vrp_short = "SCALP BIAS" if vrp_pts > 25 else "RUNNER BIAS"
 ce_strike = int(round(bands["50%"][1] / 50.0) * 50)
 pe_strike = int(round(bands["50%"][0] / 50.0) * 50)
 
+st.markdown('<div class="term-title">GJR-GARCH-QR Mobile Terminal</div>', unsafe_allow_html=True)
+
+manual_spot = st.number_input("Hourly Close / Live NIFTY Spot (0 = Auto Feed)", min_value=0.0, value=0.0, step=5.0, format="%.2f")
+
+if st.button("Refresh Data", use_container_width=True):
+    st.cache_data.clear()
+    st.rerun()
+
+res = run_quant_backend()
+anchor_spot = manual_spot if manual_spot > 0 else res["hour_close"]
+live_spot = manual_spot if manual_spot > 0 else res["feed_spot"]
+
+bands = {
+    lbl: (anchor_spot * np.exp(lo_r / 100.0), anchor_spot * np.exp(hi_r / 100.0))
+    for lbl, (lo_r, hi_r) in res["ret_bands"].items()
+}
+
+vix_90_pts = 2.0 * 1.645 * ((res["vix"] / np.sqrt(252.0 * 6.25)) / 100.0) * anchor_spot
+mod_90_pts = bands["90%"][1] - bands["90%"][0]
+vrp_pts = vix_90_pts - mod_90_pts
+vrp_short = "SCALP BIAS" if vrp_pts > 25 else "RUNNER BIAS"
+
+ce_strike = int(round(bands["50%"][1] / 50.0) * 50)
+pe_strike = int(round(bands["50%"][0] / 50.0) * 50)
+
 st.markdown(f'<div class="meta-line">Last Feed: {res["last_ts"]} ({live_spot:.2f}) | VIX: {res["vix"]:.2f} | VRP: {vrp_pts:+.0f} pts</div>', unsafe_allow_html=True)
 
 if live_spot > bands["50%"][1]:
@@ -220,6 +245,103 @@ render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
     f"TARG (-90%) : {bands['90%'][0]:.2f} | Max 95%: {bands['95%'][0]:.2f}"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
 
+# --- 20-DAY STRATEGY DIAGNOSTIC BACKTEST (10:15 to 14:45 IST) ---
+def run_20d_diagnostic(df5):
+    bt = df5.copy()
+    bt["date"] = bt.index.date
+    bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
+    bt["hr_block"] = bt.index.floor("h")
+
+    # Compute 09:15 - 10:10 Opening Range (ORB) per day
+    orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
+    bt = bt.join(orb, on="date")
+
+    # Derive unbuffered 35% inner trigger (~0.55x of 50% CQR half-width) & midpoint
+    bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
+    bt["u35"] = bt["mid"] + 0.55 * (bt["u50"] - bt["mid"])
+    bt["d35"] = bt["mid"] - 0.55 * (bt["mid"] - bt["d50"])
+
+    strategies = {
+        "1. Current 50% Breakout": [],
+        "2. Early 35% Breakout": [],
+        "3. 35% Break + ORB Trend": [],
+        "4. 68%-90% Reversal Fade": [],
+    }
+
+    for (_, hr_grp) in bt[(bt["hhmm"] >= 1015) & (bt["hhmm"] <= 1445)].groupby(["date", "hr_block"]):
+        if len(hr_grp) < 4:
+            continue
+        for strat_name in strategies:
+            pos, entry_px, sl_px, tgt_px = 0, 0.0, 0.0, 0.0
+            for i in range(len(hr_grp) - 1):
+                row = hr_grp.iloc[i]
+                c, h, l = float(row["Close"]), float(row["High"]), float(row["Low"])
+                if pos == 0:
+                    if strat_name == "1. Current 50% Breakout":
+                        if c > row["u50"]:
+                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
+                        elif c < row["d50"]:
+                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
+                    elif strat_name == "2. Early 35% Breakout":
+                        if c > row["u35"]:
+                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
+                        elif c < row["d35"]:
+                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
+                    elif strat_name == "3. 35% Break + ORB Trend":
+                        if pd.notna(row["orb_hi"]) and c > row["u35"] and c > row["orb_hi"]:
+                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
+                        elif pd.notna(row["orb_lo"]) and c < row["d35"] and c < row["orb_lo"]:
+                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
+                    elif strat_name == "4. 68%-90% Reversal Fade":
+                        if h >= row["u68"] and c < row["u68"]:
+                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["mid"])
+                        elif l <= row["d68"] and c > row["d68"]:
+                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["mid"])
+                else:
+                    if pos == 1:
+                        if l <= sl_px:
+                            strategies[strat_name].append((sl_px - entry_px) - 2.0)
+                            pos = 0
+                            break
+                        elif h >= tgt_px:
+                            strategies[strat_name].append((tgt_px - entry_px) - 2.0)
+                            pos = 0
+                            break
+                    elif pos == -1:
+                        if h >= sl_px:
+                            strategies[strat_name].append((entry_px - sl_px) - 2.0)
+                            pos = 0
+                            break
+                        elif l <= tgt_px:
+                            strategies[strat_name].append((entry_px - tgt_px) - 2.0)
+                            pos = 0
+                            break
+            if pos != 0:
+                last_c = float(hr_grp["Close"].iloc[-1])
+                raw_pts = (last_c - entry_px) if pos == 1 else (entry_px - last_c)
+                strategies[strat_name].append(raw_pts - 2.0)
+
+    summary_rows = []
+    for name, pnls in strategies.items():
+        n = len(pnls)
+        if n == 0:
+            summary_rows.append({"Setup": name, "Trades": 0, "Win%": "0.0%", "Avg Pts": "0.0", "Net Pts": "0.0"})
+        else:
+            arr = np.array(pnls)
+            wins = (arr > 0).sum()
+            summary_rows.append({
+                "Setup": name,
+                "Trades": n,
+                "Win%": f"{(wins / n) * 100:.1f}%",
+                "Avg Pts": f"{arr.mean():+.1f}",
+                "Net Pts": f"{arr.sum():+.0f}",
+            })
+    return pd.DataFrame(summary_rows)
+
+st.markdown("#### 20-Day Strategy Backtest (Net Spot Pts, -2 Pt Slippage)")
+bt_table = run_20d_diagnostic(res["chart_5m"])
+st.dataframe(bt_table, use_container_width=True, hide_index=True)
+
 df_c = res["chart_5m"].copy()
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
 
@@ -250,6 +372,7 @@ for step in (1, 2, 3, 4):
     d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
     u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
     d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
+
 html_tpl = """
 <!DOCTYPE html>
 <html>
