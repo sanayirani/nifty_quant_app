@@ -464,119 +464,99 @@ def run_walkforward_audit(df5):
     bt = df5.copy()
     bt["date"] = bt.index.date
     bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
-    bt["hr_block"] = bt.index.floor("h")
     bt["ema9"] = bt["Close"].ewm(span=9, adjust=False).mean()
     bt["mid50"] = 0.5 * (bt["u50"] + bt["d50"])
-
-    # Map previous hour's 50% Midline onto each 5m bar
-    hr_mids = bt.groupby("hr_block")["mid50"].first()
-    prev_hr_mid_map = hr_mids.shift(1)
-    bt["prev_mid50"] = bt["hr_block"].map(prev_hr_mid_map)
-
     orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
     bt = bt.join(orb, on="date")
 
-    setups = [
-        "1. MidShift + 50% Touch -> Opp 50%",
-        "2. MidShift + 50% Bounce -> Opp 50%",
-        "3. MidShift + 50% Bounce -> 68% Tgt",
-        "4. Current Champion (GARCH-ORB)",
-    ]
-    summary_rows, all_trades = [], []
+    all_days = sorted(pd.unique(bt["date"]))
+    mid_cut = all_days[len(all_days) // 2]
 
-    for s_idx, s_name in enumerate(setups, 1):
-        pnls = []
-        for dt, day_df in bt.groupby("date"):
-            pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
-            ce_done, pe_done = False, False
-            for i in range(2, len(day_df)):
-                prev_r = day_df.iloc[i - 1]
-                row = day_df.iloc[i]
-                hm = int(row["hhmm"])
-                c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
-                mid_now, mid_prev = float(row["mid50"]), float(row["prev_mid50"]) if pd.notna(row["prev_mid50"]) else np.nan
-                u50, d50 = float(row["u50"]), float(row["d50"])
-                u68, d68 = float(row["u68"]), float(row["d68"])
+    trades = []
+    for dt, day_df in bt.groupby("date"):
+        pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
+        ce_done, pe_done = False, False
+        for i in range(2, len(day_df)):
+            prev_r = day_df.iloc[i - 1]
+            row = day_df.iloc[i]
+            hm = int(row["hhmm"])
+            c, h, l = float(row["Close"]), float(row["High"]), float(row["Low"])
 
-                if pos == 0 and 1015 <= hm <= 1330 and pd.notna(mid_prev):
-                    if s_idx == 1:
-                        # Exact touch of lower 50% when Midline > Prev Hour Midline
-                        if mid_now > mid_prev and l <= d50 and c >= d50 - 5.0 and not ce_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, u50, str(row.name)
-                            ce_done = True
-                        elif mid_now < mid_prev and h >= u50 and c <= u50 + 5.0 and not pe_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, d50, str(row.name)
-                            pe_done = True
-                    elif s_idx == 2:
-                        # Confirmed green/red 5m bounce off 50% band
-                        if mid_now > mid_prev and l <= d50 and c > d50 and c > o and not ce_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, min(l - 5.0, c - 25.0), u50, str(row.name)
-                            ce_done = True
-                        elif mid_now < mid_prev and h >= u50 and c < u50 and c < o and not pe_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, max(h + 5.0, c + 25.0), d50, str(row.name)
-                            pe_done = True
-                    elif s_idx == 3:
-                        # Confirmed 5m bounce targeting 68% outer cloud
-                        if mid_now > mid_prev and l <= d50 and c > d50 and c > o and not ce_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, min(l - 5.0, c - 25.0), u68, str(row.name)
-                            ce_done = True
-                        elif mid_now < mid_prev and h >= u50 and c < u50 and c < o and not pe_done:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, max(h + 5.0, c + 25.0), d68, str(row.name)
-                            pe_done = True
-                    elif s_idx == 4:
-                        orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (c <= float(row["u90"])) and (not ce_done)
-                        orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (c < mid_now) and (c >= float(row["d90"])) and (not pe_done)
-                        if orb_up:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 28.0, c + 140.0, str(row.name)
-                            ce_done = True
-                        elif orb_dn:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 28.0, c - 140.0, str(row.name)
-                            pe_done = True
+            orb_up = (
+                pd.notna(row["orb_hi"])
+                and (float(prev_r["Close"]) <= float(row["orb_hi"]))
+                and (c > float(row["orb_hi"]))
+                and (c <= float(row["u90"]))
+                and (not ce_done)
+            )
+            orb_dn = (
+                pd.notna(row["orb_lo"])
+                and (float(prev_r["Close"]) >= float(row["orb_lo"]))
+                and (c < float(row["orb_lo"]))
+                and (c < float(row["mid50"]))
+                and (c >= float(row["d90"]))
+                and (not pe_done)
+            )
 
-                elif pos != 0:
-                    if s_idx == 4:
-                        if pos == 1 and (h - entry_px) >= 35.0:
-                            sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
-                        elif pos == -1 and (entry_px - l) >= 35.0:
-                            sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
+            if pos == 0 and 1015 <= hm <= 1330:
+                if orb_up:
+                    pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 28.0, c + 140.0, str(row.name)
+                    ce_done = True
+                elif orb_dn:
+                    pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 28.0, c - 140.0, str(row.name)
+                    pe_done = True
+            elif pos != 0:
+                if pos == 1 and (h - entry_px) >= 35.0:
+                    sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
+                elif pos == -1 and (entry_px - l) >= 35.0:
+                    sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
 
-                    exit_px, reason = None, ""
-                    if pos == 1:
-                        if l <= sl_px:
-                            exit_px, reason = sl_px, "SL/TRAIL"
-                        elif h >= tgt_px:
-                            exit_px, reason = tgt_px, "TGT"
-                        elif hm >= 1515:
-                            exit_px, reason = c, "EOD"
-                    else:
-                        if h >= sl_px:
-                            exit_px, reason = sl_px, "SL/TRAIL"
-                        elif l <= tgt_px:
-                            exit_px, reason = tgt_px, "TGT"
-                        elif hm >= 1515:
-                            exit_px, reason = c, "EOD"
+                exit_px, reason = None, ""
+                if pos == 1:
+                    if l <= sl_px:
+                        exit_px, reason = sl_px, "SL/TRAIL"
+                    elif h >= tgt_px:
+                        exit_px, reason = tgt_px, "TGT"
+                    elif hm >= 1515:
+                        exit_px, reason = c, "EOD"
+                else:
+                    if h >= sl_px:
+                        exit_px, reason = sl_px, "SL/TRAIL"
+                    elif l <= tgt_px:
+                        exit_px, reason = tgt_px, "TGT"
+                    elif hm >= 1515:
+                        exit_px, reason = c, "EOD"
 
-                    if exit_px is not None:
-                        net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
-                        pnls.append(net)
-                        all_trades.append({
-                            "Setup": s_name, "Date": dt, "Dir": "CE" if pos == 1 else "PE",
-                            "EntryTime": entry_t, "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
-                            "ExitType": reason, "NetPts": round(net, 1)
-                        })
-                        pos = 0
+                if exit_px is not None:
+                    net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
+                    trades.append({
+                        "Date": dt, "Period": "Recent Half" if dt >= mid_cut else "Prior Half",
+                        "Dir": "CE" if pos == 1 else "PE",
+                        "EntryTime": entry_t, "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
+                        "ExitType": reason, "NetPts": round(net, 1)
+                    })
+                    pos = 0
 
-        n = len(pnls)
-        arr = np.array(pnls) if n > 0 else np.array([0.0])
-        summary_rows.append({
-            "Strategy Variant": s_name,
+    tdf = pd.DataFrame(trades)
+    rows = []
+    for label, sub in [
+        (f"1. Full 60D GARCH-ORB ({len(all_days)}D)", tdf),
+        ("2. Prior Regime Half", tdf[tdf["Period"] == "Prior Half"] if len(tdf) else tdf),
+        ("3. Recent Regime Half", tdf[tdf["Period"] == "Recent Half"] if len(tdf) else tdf),
+        ("4. CE Breakouts Only", tdf[tdf["Dir"] == "CE"] if len(tdf) else tdf),
+        ("5. PE Breakdowns Only", tdf[tdf["Dir"] == "PE"] if len(tdf) else tdf),
+    ]:
+        n = len(sub)
+        arr = sub["NetPts"].values if n > 0 else np.array([0.0])
+        rows.append({
+            "Walk-Forward Segment": label,
             "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
             "Win%": f"{(arr > 0).mean() * 100:.1f}%" if n > 0 else "0.0%",
             "Avg Pts": f"{arr.mean():+.1f}" if n > 0 else "0.0",
             "Trades": n,
         })
+    return pd.DataFrame(rows), tdf
 
-    return pd.DataFrame(summary_rows), pd.DataFrame(all_trades)
 
 
 
