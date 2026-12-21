@@ -285,10 +285,12 @@ render_card("card-hdr-pe", "PUT TREND ENGINE (ORB + Midline Confirmation)", [
 
 
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
-c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
+c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts, mid_pts = [], [], [], [], [], [], [], []
 
 for idx_i in range(len(df_c)):
     ts_i = int(ist_epoch[idx_i])
+    u50_v = round(float(df_c["u50"].iloc[idx_i]), 2)
+    d50_v = round(float(df_c["d50"].iloc[idx_i]), 2)
     c_pts.append({
         "time": ts_i,
         "open": round(float(df_c["Open"].iloc[idx_i]), 2),
@@ -300,8 +302,9 @@ for idx_i in range(len(df_c)):
     d90_pts.append({"time": ts_i, "value": round(float(df_c["d90"].iloc[idx_i]), 2)})
     u68_pts.append({"time": ts_i, "value": round(float(df_c["u68"].iloc[idx_i]), 2)})
     d68_pts.append({"time": ts_i, "value": round(float(df_c["d68"].iloc[idx_i]), 2)})
-    u50_pts.append({"time": ts_i, "value": round(float(df_c["u50"].iloc[idx_i]), 2)})
-    d50_pts.append({"time": ts_i, "value": round(float(df_c["d50"].iloc[idx_i]), 2)})
+    u50_pts.append({"time": ts_i, "value": u50_v})
+    d50_pts.append({"time": ts_i, "value": d50_v})
+    mid_pts.append({"time": ts_i, "value": round(0.5 * (u50_v + d50_v), 2)})
 
 last_ts_i = int(ist_epoch[-1])
 for step in (1, 2, 3, 4):
@@ -312,6 +315,8 @@ for step in (1, 2, 3, 4):
     d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
     u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
     d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
+    mid_pts.append({"time": fwd_ts, "value": round(mid_50, 2)})
+
 
 html_tpl = """
 <!DOCTYPE html>
@@ -324,6 +329,7 @@ html_tpl = """
 <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
   <span style="color:#ab47bc;">■ 90% Cloud</span> &nbsp;
   <span style="color:#2196f3;">■ 68% Cloud</span> &nbsp;
+  <span style="color:#475569;">-- 50% Mid</span> &nbsp;
   <span style="color:#263238;">■ 50% Box</span> &nbsp;
   <span style="color:#d97706;">-- 10:15 ORB</span>
 </div>
@@ -406,6 +412,15 @@ const d50Line = chart.addLineSeries({ color: '#263238', lineWidth: 1, priceLineV
 u50Line.setData(_U50_);
 d50Line.setData(_D50_);
 u50Line.attachPrimitive(new CloudBandPrimitive(_U50_, _D50_, 'rgba(38, 50, 56, 0.08)'));
+const midLine = chart.addLineSeries({
+  color: '#475569',
+  lineWidth: 2,
+  lineStyle: 2,
+  priceLineVisible: false,
+  lastValueVisible: true,
+  title: 'Mid'
+});
+midLine.setData(_MID_);
 
 const candles = chart.addCandlestickSeries({
   upColor: '#16a34a', downColor: '#dc2626', borderVisible: false,
@@ -435,6 +450,7 @@ html_out = (html_tpl
     .replace("_D68_", json.dumps(d68_pts))
     .replace("_U50_", json.dumps(u50_pts))
     .replace("_D50_", json.dumps(d50_pts))
+    .replace("_MID_", json.dumps(mid_pts))
     .replace("_C_", json.dumps(c_pts))
     .replace("_ORB_HI_", str(round(orb_hi, 2)))
     .replace("_ORB_LO_", str(round(orb_lo, 2)))
