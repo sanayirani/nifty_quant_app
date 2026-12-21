@@ -325,36 +325,84 @@ fig.add_trace(go.Candlestick(
     decreasing_line_color="#ef4444", decreasing_fillcolor="#ef4444",
     showlegend=False
 ))
+import json
+import streamlit.components.v1 as components
 
-pill_levels = [
-    (bands["90%"][1], "#9333ea", 1.3),
-    (bands["68%"][1], "#0284c7", 1.3),
-    (bands["50%"][1], "#0f172a", 1.4),
-    (live_spot,       "#16a34a", 1.0),
-    (bands["50%"][0], "#0f172a", 1.4),
-    (bands["68%"][0], "#0284c7", 1.3),
-    (bands["90%"][0], "#9333ea", 1.3),
+df_c = res["chart_5m"].copy()
+# Convert IST timestamps to Unix seconds adjusted so Lightweight Charts displays IST clock labels
+ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
+
+candles_data = [
+    {
+        "time": int(t),
+        "open": round(float(o), 2),
+        "high": round(float(h), 2),
+        "low": round(float(l), 2),
+        "close": round(float(c), 2),
+    }
+    for t, o, h, l, c in zip(ist_epoch, df_c["Open"], df_c["High"], df_c["Low"], df_c["Close"])
 ]
 
-for y_val, bg_col, lw in pill_levels:
-    fig.add_hline(y=y_val, line_color=bg_col, line_width=lw, line_dash="solid")
-    fig.add_annotation(
-        x=1.0, xref="paper", y=y_val, yref="y",
-        text=f" {y_val:.2f} ", showarrow=False, xanchor="left", yanchor="middle",
-        font=dict(size=10, color="#ffffff", family="monospace"),
-        bgcolor=bg_col, borderpad=2
-    )
+levels_data = [
+    {"price": round(bands["90%"][1], 2), "color": "#9333ea", "title": "90% H", "width": 2, "style": 2},
+    {"price": round(bands["68%"][1], 2), "color": "#0284c7", "title": "68% H", "width": 2, "style": 2},
+    {"price": round(bands["50%"][1], 2), "color": "#0f172a", "title": "50% H", "width": 2, "style": 0},
+    {"price": round(live_spot, 2),       "color": "#16a34a", "title": "SPOT",  "width": 1, "style": 1},
+    {"price": round(bands["50%"][0], 2), "color": "#0f172a", "title": "50% L", "width": 2, "style": 0},
+    {"price": round(bands["68%"][0], 2), "color": "#0284c7", "title": "68% L", "width": 2, "style": 2},
+    {"price": round(bands["90%"][0], 2), "color": "#9333ea", "title": "90% L", "width": 2, "style": 2},
+]
 
-y_min = min(df_c["Low"].min(), bands["90%"][0]) - 25
-y_max = max(df_c["High"].max(), bands["90%"][1]) + 25
+st.caption("Purple: 90% Band | Blue: 68% Band | Black: 50% Chop Box | Pinch to Zoom")
 
-fig.update_layout(
-    template="plotly_white", paper_bgcolor="#f8fafc", plot_bgcolor="#f1f5f9",
-    height=430, margin=dict(l=8, r=68, t=22, b=36),
-    xaxis_rangeslider_visible=False, dragmode="pan",
-    xaxis=dict(tickmode="array", tickvals=x_vals[::6], ticktext=x_text[::6], showgrid=True, gridcolor="rgba(148,163,184,0.2)", zeroline=False),
-    yaxis=dict(range=[y_min, y_max], side="right", showgrid=True, gridcolor="rgba(148,163,184,0.25)", zeroline=False)
-)
+tv_html = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script src="https://unpkg.com"></script>
+<style>
+  body {{ margin: 0; padding: 0; background: #f8fafc; overflow: hidden; }}
+  #tvchart {{ width: 100%; height: 420px; border-radius: 10px; border: 1px solid #cbd5e1; }}
+</style>
+</head>
+<body>
+<div id="tvchart"></div>
+<script>
+  const chart = LightweightCharts.createChart(document.getElementById('tvchart'), {{
+    layout: {{ background: {{ type: 'solid', color: '#f1f5f9' }}, textColor: '#1e293b', fontSize: 11 }},
+    grid: {{ vertLines: {{ color: 'rgba(148,163,184,0.2)' }}, horzLines: {{ color: 'rgba(148,163,184,0.25)' }} }},
+    rightPriceScale: {{ borderColor: '#cbd5e1', scaleMargins: {{ top: 0.12, bottom: 0.12 }} }},
+    timeScale: {{ borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 }},
+    handleScroll: {{ vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true }},
+    handleScale: {{ pinch: true, axisPressedMouseMove: true }}
+  }});
 
-st.caption("Purple: 90% Cloud | Blue: 68% Cloud | Black: 50% Chop Box | Green: Live Spot")
-st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False})
+  const candleSeries = chart.addCandlestickSeries({{
+    upColor: '#16a34a', downColor: '#ef4444',
+    borderUpColor: '#16a34a', borderDownColor: '#ef4444',
+    wickUpColor: '#16a34a', wickDownColor: '#ef4444',
+    priceLineVisible: false
+  }});
+
+  candleSeries.setData({json.dumps(candles_data)});
+
+  const levels = {json.dumps(levels_data)};
+  levels.forEach(lvl => {{
+    candleSeries.createPriceLine({{
+      price: lvl.price,
+      color: lvl.color,
+      lineWidth: lvl.width,
+      lineStyle: lvl.style,
+      axisLabelVisible: true,
+      title: lvl.title
+    }});
+  }});
+
+  chart.timeScale().fitContent();
+</script>
+</body>
+</html>
+"""
+
+components.html(tv_html, height=430)
