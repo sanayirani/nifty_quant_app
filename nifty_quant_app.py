@@ -324,7 +324,7 @@ chart.timeScale().setVisibleLogicalRange({ from: __FROM__, to: __TO__ });
 </html>
 """
 
-p1 = ["https:/", "cdn.jsdelivr.net"].join("/")
+p1 = "/".join(["https:/", "cdn.jsdelivr.net"])
 p2 = "/npm/lightweight-charts@4.1.3/"
 p3 = "dist/lightweight-charts.standalone.production.js"
 full_cdn = p1 + p2 + p3
