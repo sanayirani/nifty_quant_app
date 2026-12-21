@@ -234,6 +234,7 @@ if live_spot > orb_hi and live_spot <= bands["90%"][1]:
 elif live_spot > bands["90%"][1]:
     st.markdown(f'<div class="banner-standby">EXTENDED ABOVE 90% H ({bands["90%"][1]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
     port_msg = f"HOLD EXISTING CE ONLY - Price stretched beyond GARCH 90% ceiling"
+last_bar = today_df.iloc[-1]
 mid_50 = 0.5 * (bands["50%"][0] + bands["50%"][1])
 curr_hhmm = int(last_bar["hhmm"])
 in_session_win = 1015 <= curr_hhmm <= 1330
