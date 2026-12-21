@@ -1,4 +1,5 @@
 import warnings
+import json
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -7,7 +8,7 @@ from arch import arch_model
 import statsmodels.formula.api as smf
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
 import streamlit as st
-import plotly.graph_objects as go
+import streamlit.components.v1 as components
 
 warnings.simplefilter("ignore", IterationLimitWarning)
 
@@ -32,10 +33,10 @@ CSS = """
 """
 st.markdown(CSS, unsafe_allow_html=True)
 
-@st.cache_data(ttl=300, show_spinner="Calibrating GJR-GARCH-QR + CQR Engine...")
+@st.cache_data(ttl=300, show_spinner="Calibrating 20-Day GJR-GARCH-QR + CQR Clouds...")
 def run_quant_backend():
     nifty_60m = yf.download("^NSEI", period="60d", interval="60m", auto_adjust=True, progress=False)
-    nifty_5m = yf.download("^NSEI", period="2d", interval="5m", auto_adjust=True, progress=False)
+    nifty_5m = yf.download("^NSEI", period="20d", interval="5m", auto_adjust=True, progress=False)
     vix_df = yf.download("^INDIAVIX", period="15d", interval="1d", auto_adjust=True, progress=False)
 
     for d in (nifty_60m, nifty_5m, vix_df):
@@ -93,20 +94,55 @@ def run_quant_backend():
     cal_window = 15 if shock_mode else 50
     cal_slice = train_intra.iloc[-cal_window:]
 
+    # Historical features across all 60m bars for dynamic multi-day cloud mapping
+    hist_x = pd.DataFrame({
+        "g_vol": nifty_60m["g_vol"].values,
+        "neg": nifty_60m["neg"].values,
+        "nxt_hr": np.clip(nifty_60m["nxt_hr"].fillna(10).astype(int).values, 10, 15),
+    }, index=nifty_60m.index)
+
     raw_lo_ret, raw_hi_ret = [], []
+    hist_lo_mat, hist_hi_mat = [], []
     tiers = [("50%", 0.50), ("68%", 0.32), ("90%", 0.10), ("95%", 0.05)]
+
     for _, alpha in tiers:
         m_lo = smf.quantreg(fml, fit_intra).fit(q=alpha / 2.0, max_iter=1000)
         m_hi = smf.quantreg(fml, fit_intra).fit(q=1.0 - alpha / 2.0, max_iter=1000)
         cal_err = np.maximum(m_lo.predict(cal_slice) - cal_slice["tgt"],
                              cal_slice["tgt"] - m_hi.predict(cal_slice))
         c_adj = float(np.quantile(cal_err, min(1.0, (1.0 - alpha) * (1.0 + 1.0 / len(cal_err)))))
+
         raw_lo_ret.append(float(m_lo.predict(x_live).iloc[0]) - c_adj)
         raw_hi_ret.append(float(m_hi.predict(x_live).iloc[0]) + c_adj)
+
+        hist_lo_mat.append(m_lo.predict(hist_x).values - c_adj)
+        hist_hi_mat.append(m_hi.predict(hist_x).values + c_adj)
 
     locked_lo_ret = np.minimum.accumulate(raw_lo_ret)
     locked_hi_ret = np.maximum.accumulate(raw_hi_ret)
     ret_bands = {lbl: (lo_r, hi_r) for (lbl, _), lo_r, hi_r in zip(tiers, locked_lo_ret, locked_hi_ret)}
+
+    # Monotonic envelope lock across all historical 60m bars
+    h_lo_lock = np.minimum.accumulate(np.vstack(hist_lo_mat), axis=0)
+    h_hi_lock = np.maximum.accumulate(np.vstack(hist_hi_mat), axis=0)
+
+    hr_bands_df = pd.DataFrame({
+        "u50": nifty_60m["Close"].values * np.exp(h_hi_lock[0] / 100.0),
+        "d50": nifty_60m["Close"].values * np.exp(h_lo_lock[0] / 100.0),
+        "u68": nifty_60m["Close"].values * np.exp(h_hi_lock[1] / 100.0),
+        "d68": nifty_60m["Close"].values * np.exp(h_lo_lock[1] / 100.0),
+        "u90": nifty_60m["Close"].values * np.exp(h_hi_lock[2] / 100.0),
+        "d90": nifty_60m["Close"].values * np.exp(h_lo_lock[2] / 100.0),
+    }, index=nifty_60m.index + pd.Timedelta(hours=1))
+
+    # Align each 5-minute candle with its active hourly forecast cloud
+    aligned_5m = pd.merge_asof(
+        nifty_5m.sort_index(),
+        hr_bands_df.sort_index(),
+        left_index=True,
+        right_index=True,
+        direction="backward"
+    ).dropna(subset=["u90"])
 
     return {
         "feed_spot": feed_spot,
@@ -118,7 +154,7 @@ def run_quant_backend():
         "shock_mode": shock_mode,
         "cal_window": cal_window,
         "ret_bands": ret_bands,
-        "chart_5m": nifty_5m.iloc[-40:].copy(),
+        "chart_5m": aligned_5m,
     }
 st.markdown('<div class="term-title">GJR-GARCH-QR Mobile Terminal</div>', unsafe_allow_html=True)
 
@@ -183,30 +219,30 @@ render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
     f"GATE (-68%) : {bands['68%'][0]:.2f} ({vrp_short})",
     f"TARG (-90%) : {bands['90%'][0]:.2f} | Max 95%: {bands['95%'][0]:.2f}"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
-import json
-import streamlit.components.v1 as components
-
-import json
-import streamlit.components.v1 as components
 
 df_c = res["chart_5m"].copy()
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
 
 c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
 
-for t, o, h, l, c in zip(ist_epoch, df_c["Open"], df_c["High"], df_c["Low"], df_c["Close"]):
-    ts_i = int(t)
-    c_pts.append({"time": ts_i, "open": round(float(o), 2), "high": round(float(h), 2), "low": round(float(l), 2), "close": round(float(c), 2)})
-    u90_pts.append({"time": ts_i, "value": round(bands["90%"][1], 2)})
-    d90_pts.append({"time": ts_i, "value": round(bands["90%"][0], 2)})
-    u68_pts.append({"time": ts_i, "value": round(bands["68%"][1], 2)})
-    d68_pts.append({"time": ts_i, "value": round(bands["68%"][0], 2)})
-    u50_pts.append({"time": ts_i, "value": round(bands["50%"][1], 2)})
-    d50_pts.append({"time": ts_i, "value": round(bands["50%"][0], 2)})
+for idx_i in range(len(df_c)):
+    ts_i = int(ist_epoch[idx_i])
+    c_pts.append({
+        "time": ts_i,
+        "open": round(float(df_c["Open"].iloc[idx_i]), 2),
+        "high": round(float(df_c["High"].iloc[idx_i]), 2),
+        "low": round(float(df_c["Low"].iloc[idx_i]), 2),
+        "close": round(float(df_c["Close"].iloc[idx_i]), 2)
+    })
+    u90_pts.append({"time": ts_i, "value": round(float(df_c["u90"].iloc[idx_i]), 2)})
+    d90_pts.append({"time": ts_i, "value": round(float(df_c["d90"].iloc[idx_i]), 2)})
+    u68_pts.append({"time": ts_i, "value": round(float(df_c["u68"].iloc[idx_i]), 2)})
+    d68_pts.append({"time": ts_i, "value": round(float(df_c["d68"].iloc[idx_i]), 2)})
+    u50_pts.append({"time": ts_i, "value": round(float(df_c["u50"].iloc[idx_i]), 2)})
+    d50_pts.append({"time": ts_i, "value": round(float(df_c["d50"].iloc[idx_i]), 2)})
 
-# Extend cloud 3 bars forward so you have clean visual runway ahead of the live candle
 last_ts_i = int(ist_epoch[-1])
-for step in (1, 2, 3):
+for step in (1, 2, 3, 4):
     fwd_ts = last_ts_i + step * 300
     u90_pts.append({"time": fwd_ts, "value": round(bands["90%"][1], 2)})
     d90_pts.append({"time": fwd_ts, "value": round(bands["90%"][0], 2)})
@@ -214,20 +250,19 @@ for step in (1, 2, 3):
     d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
     u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
     d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
-
 html_tpl = """
 <!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<script src="__CDN__"></script>
+<script src="_CDN_"></script>
 </head>
 <body style="margin:0;padding:4px;background:#ffffff;font-family:sans-serif;">
 <div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
   <span style="color:#ab47bc;">■ 90% Cloud</span> &nbsp;
   <span style="color:#2196f3;">■ 68% Cloud</span> &nbsp;
   <span style="color:#263238;">■ 50% Chop Box</span> &nbsp;
-  <span style="color:#16a34a;">— Spot</span>
+  <span style="color:#16a34a;">— 20D 5m Candles</span>
 </div>
 <div id="tv" style="width:100%;height:420px;"></div>
 <script>
@@ -291,34 +326,30 @@ class CloudBandPrimitive {
   attached(param) { this._series = param.series; }
 }
 
-// 1. 90% Outer Purple Cloud (LineSeries forces Y-axis autoScale to include 90% bands!)
 const u90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% H' });
 const d90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% L' });
-u90Line.setData(__U90__);
-d90Line.setData(__D90__);
-u90Line.attachPrimitive(new CloudBandPrimitive(__U90__, __D90__, 'rgba(171, 71, 188, 0.14)'));
+u90Line.setData(_U90_);
+d90Line.setData(_D90_);
+u90Line.attachPrimitive(new CloudBandPrimitive(_U90_, _D90_, 'rgba(171, 71, 188, 0.14)'));
 
-// 2. 68% Inner Blue Cloud
 const u68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% H' });
 const d68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% L' });
-u68Line.setData(__U68__);
-d68Line.setData(__D68__);
-u68Line.attachPrimitive(new CloudBandPrimitive(__U68__, __D68__, 'rgba(33, 150, 243, 0.20)'));
+u68Line.setData(_U68_);
+d68Line.setData(_D68_);
+u68Line.attachPrimitive(new CloudBandPrimitive(_U68_, _D68_, 'rgba(33, 150, 243, 0.20)'));
 
-// 3. 50% Core Chop Box
 const u50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% H' });
 const d50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% L' });
-u50Line.setData(__U50__);
-d50Line.setData(__D50__);
-u50Line.attachPrimitive(new CloudBandPrimitive(__U50__, __D50__, 'rgba(38, 50, 56, 0.10)'));
+u50Line.setData(_U50_);
+d50Line.setData(_D50_);
+u50Line.attachPrimitive(new CloudBandPrimitive(_U50_, _D50_, 'rgba(38, 50, 56, 0.10)'));
 
-// 4. 5-Minute Candlesticks
 const candles = chart.addCandlestickSeries({
   upColor: '#16a34a', downColor: '#dc2626', borderVisible: false,
   wickUpColor: '#16a34a', wickDownColor: '#dc2626'
 });
-candles.setData(__C__);
-chart.timeScale().setVisibleLogicalRange({ from: __FROM__, to: __TO__ });
+candles.setData(_C_);
+chart.timeScale().setVisibleLogicalRange({ from: _FROM_, to: _TO_ });
 </script>
 </body>
 </html>
@@ -330,16 +361,16 @@ p3 = "dist/lightweight-charts.standalone.production.js"
 full_cdn = p1 + p2 + p3
 
 html_out = (html_tpl
-    .replace("__CDN__", full_cdn)
-    .replace("__U90__", json.dumps(u90_pts))
-    .replace("__D90__", json.dumps(d90_pts))
-    .replace("__U68__", json.dumps(u68_pts))
-    .replace("__D68__", json.dumps(d68_pts))
-    .replace("__U50__", json.dumps(u50_pts))
-    .replace("__D50__", json.dumps(d50_pts))
-    .replace("__C__", json.dumps(c_pts))
-    .replace("__FROM__", str(max(0, len(c_pts) - 35)))
-    .replace("__TO__", str(len(c_pts) + 3))
+    .replace("_CDN_", full_cdn)
+    .replace("_U90_", json.dumps(u90_pts))
+    .replace("_D90_", json.dumps(d90_pts))
+    .replace("_U68_", json.dumps(u68_pts))
+    .replace("_D68_", json.dumps(d68_pts))
+    .replace("_U50_", json.dumps(u50_pts))
+    .replace("_D50_", json.dumps(d50_pts))
+    .replace("_C_", json.dumps(c_pts))
+    .replace("_FROM_", str(max(0, len(c_pts) - 75)))
+    .replace("_TO_", str(len(c_pts) + 4))
 )
 
 components.html(html_out, height=460)
