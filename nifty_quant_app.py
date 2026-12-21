@@ -223,150 +223,94 @@ render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
 
 # --- 20-DAY STRATEGY DIAGNOSTIC BACKTEST (10:15 to 14:45 IST) ---
+# --- 20-DAY INSTITUTIONAL OPTION-BUYER DIAGNOSTIC (SINGLE CLEAN BLOCK) ---
 def run_20d_diagnostic(df5):
     bt = df5.copy()
     bt["date"] = bt.index.date
     bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
-    bt["hr_block"] = bt.index.floor("h")
-
-    # Compute 09:15 - 10:10 Opening Range (ORB) per day
-    orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
-    bt = bt.join(orb, on="date")
-
-    # Derive unbuffered 35% inner trigger (~0.55x of 50% CQR half-width) & midpoint
-    bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
-    bt["u35"] = bt["mid"] + 0.55 * (bt["u50"] - bt["mid"])
-    bt["d35"] = bt["mid"] - 0.55 * (bt["mid"] - bt["d50"])
-
-    strategies = {
-        "1. Current 50% Breakout": [],
-        "2. Early 35% Breakout": [],
-        "3. 35% Break + ORB Trend": [],
-        "4. 68%-90% Reversal Fade": [],
-    }
-
-    for (_, hr_grp) in bt[(bt["hhmm"] >= 1015) & (bt["hhmm"] <= 1445)].groupby(["date", "hr_block"]):
-        if len(hr_grp) < 4:
-            continue
-        for strat_name in strategies:
-            pos, entry_px, sl_px, tgt_px = 0, 0.0, 0.0, 0.0
-            for i in range(len(hr_grp) - 1):
-                row = hr_grp.iloc[i]
-                c, h, l = float(row["Close"]), float(row["High"]), float(row["Low"])
-                if pos == 0:
-                    if strat_name == "1. Current 50% Breakout":
-                        if c > row["u50"]:
-                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
-                        elif c < row["d50"]:
-                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
-                    elif strat_name == "2. Early 35% Breakout":
-                        if c > row["u35"]:
-                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
-                        elif c < row["d35"]:
-                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
-                    elif strat_name == "3. 35% Break + ORB Trend":
-                        if pd.notna(row["orb_hi"]) and c > row["u35"] and c > row["orb_hi"]:
-                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["u68"])
-                        elif pd.notna(row["orb_lo"]) and c < row["d35"] and c < row["orb_lo"]:
-                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["d68"])
-                    elif strat_name == "4. 68%-90% Reversal Fade":
-                        if h >= row["u68"] and c < row["u68"]:
-                            pos, entry_px, sl_px, tgt_px = -1, c, c + 20.0, float(row["mid"])
-                        elif l <= row["d68"] and c > row["d68"]:
-                            pos, entry_px, sl_px, tgt_px = 1, c, c - 20.0, float(row["mid"])
-                else:
-                    if pos == 1:
-                        if l <= sl_px:
-                            strategies[strat_name].append((sl_px - entry_px) - 2.0)
-                            pos = 0
-                            break
-                        elif h >= tgt_px:
-                            strategies[strat_name].append((tgt_px - entry_px) - 2.0)
-                            pos = 0
-                            break
-                    elif pos == -1:
-                        if h >= sl_px:
-                            strategies[strat_name].append((entry_px - sl_px) - 2.0)
-                            pos = 0
-                            break
-                        elif l <= tgt_px:
-                            strategies[strat_name].append((entry_px - tgt_px) - 2.0)
-                            pos = 0
-                            break
-            if pos != 0:
-                last_c = float(hr_grp["Close"].iloc[-1])
-
-# --- 20-DAY CONTINUOUS MULTI-HOUR BACKTEST + WORKING CSV EXPORT ---
-
-def run_20d_diagnostic(df5):
-    bt = df5.copy()
-    bt["date"] = bt.index.date
-    bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
+    bt["ema9"] = bt["Close"].ewm(span=9, adjust=False).mean()
     orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
     bt = bt.join(orb, on="date")
     bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
 
     setups = [
-        "1. 50% Fade -> Midline",
-        "2. 50% Fade -> Opposite 50%",
-        "3. 50% Fade (Inside ORB Only)",
-        "4. Combo: ORB 50% + 90% Extr",
+        "1. 90% Cloud Extreme Reversal",
+        "2. 68% Climax Wick Reversal",
+        "3. 10:15 ORB Trend Runner",
+        "4. Hybrid (ORB Trend + 90% Rev)",
     ]
     summary_rows, all_trades = [], []
 
     for s_idx, s_name in enumerate(setups, 1):
         pnls = []
         for dt, day_df in bt.groupby("date"):
-            pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
-            for i in range(1, len(day_df)):
+            pos, mode, entry_px, sl_px, tgt_px, entry_t = 0, "", 0.0, 0.0, 0.0, ""
+            orb_trades_today = 0
+            for i in range(2, len(day_df)):
+                prev_r = day_df.iloc[i - 1]
                 row = day_df.iloc[i]
                 hm = int(row["hhmm"])
                 c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
+                body = abs(c - o)
+                up_wick = h - max(c, o)
+                dn_wick = min(c, o) - l
 
-                in_orb = pd.notna(row["orb_hi"]) and (c <= float(row["orb_hi"])) and (c >= float(row["orb_lo"]))
-                rej_up50 = (h >= float(row["u50"])) and (c < float(row["u50"])) and (c < o)
-                rej_dn50 = (l <= float(row["d50"])) and (c > float(row["d50"])) and (c > o)
-                rej_up90 = (h >= float(row["u90"])) and (c < float(row["u90"])) and (c < o)
-                rej_dn90 = (l <= float(row["d90"])) and (c > float(row["d90"])) and (c > o)
+                rej_90_up = (h >= float(row["u90"])) and (c < float(row["u90"])) and (c < o)
+                rej_90_dn = (l <= float(row["d90"])) and (c > float(row["d90"])) and (c > o)
+                rej_68_up = (h >= float(row["u68"])) and (c < float(row["u68"])) and (up_wick > body) and (c < o)
+                rej_68_dn = (l <= float(row["d68"])) and (c > float(row["d68"])) and (dn_wick > body) and (c > o)
+
+                orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (orb_trades_today < 2)
+                orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (orb_trades_today < 2)
 
                 if pos == 0 and 1015 <= hm <= 1430:
                     if s_idx == 1:
-                        if rej_up50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["mid"]), str(row.name)
-                        elif rej_dn50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["mid"]), str(row.name)
+                        if rej_90_up:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "REV", c, max(h + 5.0, c + 25.0), float(row["mid"]), str(row.name)
+                        elif rej_90_dn:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "REV", c, min(l - 5.0, c - 25.0), float(row["mid"]), str(row.name)
                     elif s_idx == 2:
-                        if rej_up50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
-                        elif rej_dn50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
-                    elif s_idx == 3 and in_orb:
-                        if rej_up50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
-                        elif rej_dn50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
+                        if rej_68_up:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "REV", c, max(h + 5.0, c + 22.0), float(row["mid"]), str(row.name)
+                        elif rej_68_dn:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "REV", c, min(l - 5.0, c - 22.0), float(row["mid"]), str(row.name)
+                    elif s_idx == 3:
+                        if orb_up:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "TREND", c, c - 28.0, c + 140.0, str(row.name)
+                            orb_trades_today += 1
+                        elif orb_dn:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "TREND", c, c + 28.0, c - 140.0, str(row.name)
+                            orb_trades_today += 1
                     elif s_idx == 4:
-                        if rej_up90:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, float(row["mid"]), str(row.name)
-                        elif rej_dn90:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, float(row["mid"]), str(row.name)
-                        elif in_orb and rej_up50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
-                        elif in_orb and rej_dn50:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
+                        if rej_90_up:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "REV", c, max(h + 5.0, c + 25.0), float(row["mid"]), str(row.name)
+                        elif rej_90_dn:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "REV", c, min(l - 5.0, c - 25.0), float(row["mid"]), str(row.name)
+                        elif orb_up:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "TREND", c, c - 28.0, c + 140.0, str(row.name)
+                            orb_trades_today += 1
+                        elif orb_dn:
+                            pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "TREND", c, c + 28.0, c - 140.0, str(row.name)
+                            orb_trades_today += 1
 
                 elif pos != 0:
+                    if mode == "TREND":
+                        if pos == 1 and (h - entry_px) >= 35.0:
+                            sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
+                        elif pos == -1 and (entry_px - l) >= 35.0:
+                            sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
+
                     exit_px, reason = None, ""
                     if pos == 1:
                         if l <= sl_px:
-                            exit_px, reason = sl_px, "SL"
+                            exit_px, reason = sl_px, "SL/TRAIL"
                         elif h >= tgt_px:
                             exit_px, reason = tgt_px, "TGT"
                         elif hm >= 1515:
                             exit_px, reason = c, "EOD"
                     else:
                         if h >= sl_px:
-                            exit_px, reason = sl_px, "SL"
+                            exit_px, reason = sl_px, "SL/TRAIL"
                         elif l <= tgt_px:
                             exit_px, reason = tgt_px, "TGT"
                         elif hm >= 1515:
@@ -401,6 +345,7 @@ st.dataframe(bt_summary, use_container_width=True, hide_index=True)
 
 csv_bytes = bt_trades.to_csv(index=False).encode("utf-8")
 st.download_button("Download Full Trade Log CSV", data=csv_bytes, file_name="nifty_20d_trades.csv", mime="text/csv", use_container_width=True)
+
 
 df_c = res["chart_5m"].copy()
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
