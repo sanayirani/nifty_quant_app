@@ -234,15 +234,28 @@ if live_spot > orb_hi and live_spot <= bands["90%"][1]:
 elif live_spot > bands["90%"][1]:
     st.markdown(f'<div class="banner-standby">EXTENDED ABOVE 90% H ({bands["90%"][1]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
     port_msg = f"HOLD EXISTING CE ONLY - Price stretched beyond GARCH 90% ceiling"
-elif live_spot < orb_lo and live_spot >= bands["90%"][0]:
-    st.markdown(f'<div class="banner-put">TREND RUNNER PE ACTIVE - BELOW ORB {orb_lo:.1f} (ROOM TO 90% L: {bands["90%"][0]:.1f})</div>', unsafe_allow_html=True)
+mid_50 = 0.5 * (bands["50%"][0] + bands["50%"][1])
+curr_hhmm = int(last_bar["hhmm"])
+in_session_win = 1015 <= curr_hhmm <= 1330
+
+if not in_session_win:
+    st.markdown(f'<div class="banner-standby">OUTSIDE ENTRY WINDOW (10:15–13:30 IST) - MANAGE OPEN TRADES ONLY</div>', unsafe_allow_html=True)
+    port_msg = f"NO NEW ENTRIES - Active entry window is 10:15 to 13:30 IST (ORB: {orb_lo:.1f}–{orb_hi:.1f})"
+elif live_spot > orb_hi and live_spot <= bands["90%"][1]:
+    st.markdown(f'<div class="banner-call">TREND RUNNER CE ACTIVE - ABOVE ORB {orb_hi:.1f} (ROOM TO 90% H: {bands["90%"][1]:.1f})</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE LONG CE - Init SL: {live_spot - 28.0:.1f} | Trail BE+9EMA after +35 pts"
+elif live_spot > bands["90%"][1]:
+    st.markdown(f'<div class="banner-standby">EXTENDED ABOVE 90% H ({bands["90%"][1]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
+    port_msg = "HOLD EXISTING CE ONLY - Price stretched beyond GARCH 90% ceiling"
+elif live_spot < orb_lo and live_spot < mid_50 and live_spot >= bands["90%"][0]:
+    st.markdown(f'<div class="banner-put">TREND RUNNER PE ACTIVE - BELOW ORB {orb_lo:.1f} & MID {mid_50:.1f}</div>', unsafe_allow_html=True)
     port_msg = f"ACTIVE LONG PE - Init SL: {live_spot + 28.0:.1f} | Trail BE+9EMA after +35 pts"
 elif live_spot < bands["90%"][0]:
     st.markdown(f'<div class="banner-standby">EXTENDED BELOW 90% L ({bands["90%"][0]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
-    port_msg = f"HOLD EXISTING PE ONLY - Price stretched beyond GARCH 90% floor"
+    port_msg = "HOLD EXISTING PE ONLY - Price stretched beyond GARCH 90% floor"
 else:
-    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE 10:15 ORB ({orb_lo:.1f} to {orb_hi:.1f}) | FLAT</div>', unsafe_allow_html=True)
-    port_msg = f"FLAT - Waiting for 5m Close > {orb_hi:.1f} or < {orb_lo:.1f} ({vrp_short})"
+    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE ORB / MIDLINE FILTER ({orb_lo:.1f}–{orb_hi:.1f}) | FLAT</div>', unsafe_allow_html=True)
+    port_msg = f"FLAT - CE > {orb_hi:.1f} | PE < min({orb_lo:.1f}, Mid {mid_50:.1f}) ({vrp_short})"
 
 lock_txt = f"SHOCK ADAPT ({res['cal_window']}-bar)" if res["shock_mode"] else "NORMAL (50-bar Stable)"
 
@@ -250,24 +263,25 @@ def render_card(hdr_cls, title, lines, strike_line=""):
     body = "<br>".join(lines)
     st.markdown(f'<div class="state-card"><div class="{hdr_cls}">{title}</div><div class="mono-block">{body}</div>{strike_line}</div>', unsafe_allow_html=True)
 
-render_card("card-hdr-neutral", "GARCH-FILTERED ORB TREND STATE", [
+render_card("card-hdr-neutral", "GARCH-FILTERED ORB TREND STATE (10:15–13:30)", [
     port_msg,
-    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 | VRP: {vrp_pts:+.0f} pts"
+    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 | 50% Mid: {mid_50:.1f}"
 ])
 
 render_card("card-hdr-ce", "CALL TREND ENGINE (ORB Breakout + GARCH Ceiling)", [
-    f"BUY CE Trigger  : 5m Close > {orb_hi:.2f} (10:15 ORB High)",
+    f"BUY CE Trigger  : 5m Close > {orb_hi:.2f} (10:15–13:30 IST)",
     f"Exhaustion Gate : Only enter if Spot <= {bands['90%'][1]:.2f} (90% H)",
     f"Initial Stop    : -28.0 Spot pts | Breakeven + 9-EMA Trail at +35 pts",
     f"Hourly Targets  : 68% H {bands['68%'][1]:.2f} | 90% H {bands['90%'][1]:.2f} | Max +140 pts"
 ], f'<div class="strike-tag">NIFTY WEEKLY {ce_strike} CE (ATM / 1-OTM)</div>')
 
-render_card("card-hdr-pe", "PUT TREND ENGINE (ORB Breakdown + GARCH Floor)", [
-    f"BUY PE Trigger  : 5m Close < {orb_lo:.2f} (10:15 ORB Low)",
+render_card("card-hdr-pe", "PUT TREND ENGINE (ORB + Midline Confirmation)", [
+    f"BUY PE Trigger  : 5m Close < {orb_lo:.2f} AND < Mid {mid_50:.2f}",
     f"Exhaustion Gate : Only enter if Spot >= {bands['90%'][0]:.2f} (90% L)",
     f"Initial Stop    : +28.0 Spot pts | Breakeven + 9-EMA Trail at +35 pts",
     f"Hourly Targets  : 68% L {bands['68%'][0]:.2f} | 90% L {bands['90%'][0]:.2f} | Max -140 pts"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
+
 
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
 c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
@@ -434,6 +448,7 @@ def run_walkforward_audit(df5):
     bt["date"] = bt.index.date
     bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
     bt["ema9"] = bt["Close"].ewm(span=9, adjust=False).mean()
+    bt["mid50"] = 0.5 * (bt["u50"] + bt["d50"])
     orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
     bt = bt.join(orb, on="date")
 
@@ -450,10 +465,23 @@ def run_walkforward_audit(df5):
             hm = int(row["hhmm"])
             c, h, l = float(row["Close"]), float(row["High"]), float(row["Low"])
 
-            orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (c <= float(row["u90"])) and (not ce_done)
-            orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (c >= float(row["d90"])) and (not pe_done)
+            orb_up = (
+                pd.notna(row["orb_hi"])
+                and (float(prev_r["Close"]) <= float(row["orb_hi"]))
+                and (c > float(row["orb_hi"]))
+                and (c <= float(row["u90"]))
+                and (not ce_done)
+            )
+            orb_dn = (
+                pd.notna(row["orb_lo"])
+                and (float(prev_r["Close"]) >= float(row["orb_lo"]))
+                and (c < float(row["orb_lo"]))
+                and (c < float(row["mid50"]))
+                and (c >= float(row["d90"]))
+                and (not pe_done)
+            )
 
-            if pos == 0 and 1015 <= hm <= 1430:
+            if pos == 0 and 1015 <= hm <= 1330:
                 if orb_up:
                     pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 28.0, c + 140.0, str(row.name)
                     ce_done = True
@@ -511,6 +539,7 @@ def run_walkforward_audit(df5):
             "Trades": n,
         })
     return pd.DataFrame(rows), tdf
+
 
 
 st.markdown(f"#### {res['total_days']}-Day Strict Out-of-Sample Walk-Forward Audit")
