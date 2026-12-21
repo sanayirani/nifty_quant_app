@@ -469,16 +469,16 @@ def run_walkforward_audit(df5):
     bt["mid50"] = 0.5 * (bt["u50"] + bt["d50"])
     orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
     bt = bt.join(orb, on="date")
+    bt["orb_w"] = bt["orb_hi"] - bt["orb_lo"]
 
     all_days = sorted(pd.unique(bt["date"]))
     mid_cut = all_days[len(all_days) // 2]
 
-    def simulate_engine(include_mid_bounce=False):
+    def run_sim(mode_select):
         trades = []
         for dt, day_df in bt.groupby("date"):
-            pos, mode, entry_px, sl_px, tgt_px, entry_t = 0, "", 0.0, 0.0, 0.0, ""
-            ce_orb_done, pe_orb_done = False, False
-            ce_mid_done, pe_mid_done = False, False
+            pos, gear, entry_px, sl_px, tgt_px, entry_t = 0, "", 0.0, 0.0, 0.0, ""
+            ce_g1, pe_g1, ce_g2, pe_g2 = False, False, False, False
 
             for i in range(2, len(day_df)):
                 prev_r = day_df.iloc[i - 1]
@@ -486,78 +486,58 @@ def run_walkforward_audit(df5):
                 hm = int(row["hhmm"])
                 c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
                 mid_v = float(row["mid50"])
+                u68, d68 = float(row["u68"]), float(row["d68"])
+                u90, d90 = float(row["u90"]), float(row["d90"])
+                orb_ok = pd.notna(row["orb_w"]) and float(row["orb_w"]) <= 135.0
 
-                orb_up = (
-                    pd.notna(row["orb_hi"])
-                    and (float(prev_r["Close"]) <= float(row["orb_hi"]))
-                    and (c > float(row["orb_hi"]))
-                    and (c <= float(row["u90"]))
-                    and (not ce_orb_done)
-                )
-                orb_dn = (
-                    pd.notna(row["orb_lo"])
-                    and (float(prev_r["Close"]) >= float(row["orb_lo"]))
-                    and (c < float(row["orb_lo"]))
-                    and (c < mid_v)
-                    and (c >= float(row["d90"]))
-                    and (not pe_orb_done)
-                )
+                # Gear 1: Filtered GARCH-ORB Trend Breakout (skips exhausted >135pt mega-gap mornings)
+                g1_ce = orb_ok and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (c <= u90) and (not ce_g1)
+                g1_pe = orb_ok and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (c < mid_v) and (c >= d90) and (not pe_g1)
 
-                # Secondary: Pullback bounce off dashed Midline AFTER ORB breakout is active
-                mid_bounce_ce = (
-                    include_mid_bounce
-                    and pd.notna(row["orb_hi"])
-                    and (c > float(row["orb_hi"]))
-                    and (l <= mid_v + 3.0)
-                    and (c > mid_v)
-                    and (c > o)
-                    and (c <= float(row["u90"]))
-                    and (not ce_mid_done)
-                )
-                mid_bounce_pe = (
-                    include_mid_bounce
-                    and pd.notna(row["orb_lo"])
-                    and (c < float(row["orb_lo"]))
-                    and (h >= mid_v - 3.0)
-                    and (c < mid_v)
-                    and (c < o)
-                    and (c >= float(row["d90"]))
-                    and (not pe_mid_done)
-                )
+                # Gear 2: Midline Bounce Sniper -> Book directly at 68% Cloud (requires >=24 pts runway to 68%)
+                g2_ce = pd.notna(row["orb_hi"]) and (c > float(row["orb_hi"])) and (l <= mid_v + 3.0) and (c > mid_v) and (c > o) and ((u68 - c) >= 24.0) and (not ce_g2)
+                g2_pe = pd.notna(row["orb_lo"]) and (c < float(row["orb_lo"])) and (h >= mid_v - 3.0) and (c < mid_v) and (c < o) and ((c - d68) >= 24.0) and (not pe_g2)
 
                 if pos == 0 and 1015 <= hm <= 1330:
-                    if orb_up:
-                        pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "ORB BREAK", c, c - 28.0, c + 140.0, str(row.name)
-                        ce_orb_done = True
-                    elif orb_dn:
-                        pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "ORB BREAK", c, c + 28.0, c - 140.0, str(row.name)
-                        pe_orb_done = True
-                    elif mid_bounce_ce:
-                        pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "MID BOUNCE", c, min(l - 4.0, c - 22.0), c + 140.0, str(row.name)
-                        ce_mid_done = True
-                    elif mid_bounce_pe:
-                        pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "MID BOUNCE", c, max(h + 4.0, c + 22.0), c - 140.0, str(row.name)
-                        pe_mid_done = True
+                    if mode_select in ("G1", "BOTH") and g1_ce:
+                        pos, gear, entry_px, sl_px, tgt_px, entry_t = 1, "G1-ORB", c, c - 26.0, c + 140.0, str(row.name)
+                        ce_g1 = True
+                    elif mode_select in ("G1", "BOTH") and g1_pe:
+                        pos, gear, entry_px, sl_px, tgt_px, entry_t = -1, "G1-ORB", c, c + 26.0, c - 140.0, str(row.name)
+                        pe_g1 = True
+                    elif mode_select in ("G2", "BOTH") and g2_ce:
+                        pos, gear, entry_px, sl_px, tgt_px, entry_t = 1, "G2-SCALP", c, max(l - 4.0, c - 18.0), u68, str(row.name)
+                        ce_g2 = True
+                    elif mode_select in ("G2", "BOTH") and g2_pe:
+                        pos, gear, entry_px, sl_px, tgt_px, entry_t = -1, "G2-SCALP", c, min(h + 4.0, c + 18.0), d68, str(row.name)
+                        pe_g2 = True
 
                 elif pos != 0:
-                    if pos == 1 and (h - entry_px) >= 35.0:
-                        sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
-                    elif pos == -1 and (entry_px - l) >= 35.0:
-                        sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
+                    if gear == "G1-ORB":
+                        if pos == 1 and (h - entry_px) >= 32.0:
+                            sl_px = max(sl_px, entry_px + 7.0, float(prev_r["ema9"]) - 12.0)
+                        elif pos == -1 and (entry_px - l) >= 32.0:
+                            sl_px = min(sl_px, entry_px - 7.0, float(prev_r["ema9"]) + 12.0)
+                    else:
+                        # Gear 2 locks breakeven once halfway (+15 pts) toward 68% Cloud
+                        if pos == 1 and (h - entry_px) >= 16.0:
+                            sl_px = max(sl_px, entry_px + 3.0)
+                        elif pos == -1 and (entry_px - l) >= 16.0:
+                            sl_px = min(sl_px, entry_px - 3.0)
 
                     exit_px, reason = None, ""
                     if pos == 1:
                         if l <= sl_px:
                             exit_px, reason = sl_px, "SL/TRAIL"
                         elif h >= tgt_px:
-                            exit_px, reason = tgt_px, "TGT"
+                            exit_px, reason = tgt_px, "68%/TGT"
                         elif hm >= 1515:
                             exit_px, reason = c, "EOD"
                     else:
                         if h >= sl_px:
                             exit_px, reason = sl_px, "SL/TRAIL"
                         elif l <= tgt_px:
-                            exit_px, reason = tgt_px, "TGT"
+                            exit_px, reason = tgt_px, "68%/TGT"
                         elif hm >= 1515:
                             exit_px, reason = c, "EOD"
 
@@ -565,34 +545,36 @@ def run_walkforward_audit(df5):
                         net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
                         trades.append({
                             "Date": dt, "Period": "Recent Half" if dt >= mid_cut else "Prior Half",
-                            "Signal": mode, "Dir": "CE" if pos == 1 else "PE",
+                            "Gear": gear, "Dir": "CE" if pos == 1 else "PE",
                             "EntryTime": entry_t, "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
                             "ExitType": reason, "NetPts": round(net, 1)
                         })
                         pos = 0
         return pd.DataFrame(trades)
 
-    base_df = simulate_engine(include_mid_bounce=False)
-    plus_df = simulate_engine(include_mid_bounce=True)
+    g1_df = run_sim("G1")
+    g2_df = run_sim("G2")
+    both_df = run_sim("BOTH")
 
     rows = []
     for label, sub in [
-        ("1. Baseline GARCH-ORB (Breakout Only)", base_df),
-        ("2. Upgraded: ORB + Midline Bounce", plus_df),
-        ("3. Midline Bounce Signals Only", plus_df[plus_df["Signal"] == "MID BOUNCE"] if len(plus_df) else plus_df),
-        ("4. Upgraded: Prior Regime Half", plus_df[plus_df["Period"] == "Prior Half"] if len(plus_df) else plus_df),
-        ("5. Upgraded: Recent Regime Half", plus_df[plus_df["Period"] == "Recent Half"] if len(plus_df) else plus_df),
+        ("1. Gear 1: Filtered GARCH-ORB", g1_df),
+        ("2. Gear 2: Midline -> 68% Sniper", g2_df),
+        ("3. MASTER: Combined Two-Gear", both_df),
+        ("4. Master: Prior Regime Half", both_df[both_df["Period"] == "Prior Half"] if len(both_df) else both_df),
+        ("5. Master: Recent Regime Half", both_df[both_df["Period"] == "Recent Half"] if len(both_df) else both_df),
     ]:
         n = len(sub)
         arr = sub["NetPts"].values if n > 0 else np.array([0.0])
         rows.append({
-            "Walk-Forward Comparison": label,
+            "60D High-Prob Blueprint": label,
             "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
             "Win%": f"{(arr > 0).mean() * 100:.1f}%" if n > 0 else "0.0%",
             "Avg Pts": f"{arr.mean():+.1f}" if n > 0 else "0.0",
             "Trades": n,
         })
-    return pd.DataFrame(rows), plus_df
+    return pd.DataFrame(rows), both_df
+
 
 
 
