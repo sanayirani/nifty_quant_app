@@ -295,29 +295,100 @@ def run_20d_diagnostic(df5):
                             break
             if pos != 0:
                 last_c = float(hr_grp["Close"].iloc[-1])
-                raw_pts = (last_c - entry_px) if pos == 1 else (entry_px - last_c)
-                strategies[strat_name].append(raw_pts - 2.0)
 
-    summary_rows = []
-    for name, pnls in strategies.items():
+# --- 20-DAY CONTINUOUS MULTI-HOUR BACKTEST + WORKING CSV EXPORT ---
+def run_20d_diagnostic(df5):
+    bt = df5.copy()
+    bt["date"] = bt.index.date
+    bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
+    orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
+    bt = bt.join(orb, on="date")
+    bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
+
+    setups = [
+        "1. Old 50% Chase (Baseline)",
+        "2. 68% Band Rejection Fade",
+        "3. 90% Extreme Band Reversal",
+        "4. ORB Trend + Midline Pullback",
+    ]
+    summary_rows, all_trades = [], []
+
+    for s_idx, s_name in enumerate(setups, 1):
+        pnls = []
+        for dt, day_df in bt.groupby("date"):
+            pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
+            for i in range(1, len(day_df)):
+                prev_r = day_df.iloc[i - 1]
+                row = day_df.iloc[i]
+                hm = int(row["hhmm"])
+                c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
+
+                if pos == 0 and 1015 <= hm <= 1430:
+                    if s_idx == 1:
+                        if c > row["u50"]:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 20.0, float(row["u68"]), str(row.name)
+                        elif c < row["d50"]:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 20.0, float(row["d68"]), str(row.name)
+                    elif s_idx == 2:
+                        if h >= row["u68"] and c < row["u68"] and c < o:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, max(h + 5.0, c + 22.0), float(row["mid"]), str(row.name)
+                        elif l <= row["d68"] and c > row["d68"] and c > o:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, min(l - 5.0, c - 22.0), float(row["mid"]), str(row.name)
+                    elif s_idx == 3:
+                        if h >= row["u90"] and c < row["u90"] and c < o:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, float(row["mid"]), str(row.name)
+                        elif l <= row["d90"] and c > row["d90"] and c > o:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, float(row["mid"]), str(row.name)
+                    elif s_idx == 4 and pd.notna(row["orb_hi"]):
+                        # Trend day above ORB High: buy dip near midline when 5m turns green
+                        if c > row["orb_hi"] and l <= row["mid"] and c > row["mid"] and c > float(prev_r["High"]):
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, c + 45.0, str(row.name)
+                        elif c < row["orb_lo"] and h >= row["mid"] and c < row["mid"] and c < float(prev_r["Low"]):
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, c - 45.0, str(row.name)
+
+                elif pos != 0:
+                    exit_px, reason = None, ""
+                    if pos == 1:
+                        if l <= sl_px:
+                            exit_px, reason = sl_px, "SL"
+                        elif h >= tgt_px:
+                            exit_px, reason = tgt_px, "TGT"
+                        elif hm >= 1515:
+                            exit_px, reason = c, "EOD"
+                    else:
+                        if h >= sl_px:
+                            exit_px, reason = sl_px, "SL"
+                        elif l <= tgt_px:
+                            exit_px, reason = tgt_px, "TGT"
+                        elif hm >= 1515:
+                            exit_px, reason = c, "EOD"
+
+                    if exit_px is not None:
+                        net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
+                        pnls.append(net)
+                        all_trades.append({"Setup": s_name, "EntryTime": entry_t, "Dir": "CE" if pos == 1 else "PE",
+                                           "Entry": round(entry_px, 1), "Exit": round(exit_px, 1), "ExitType": reason, "NetPts": round(net, 1)})
+                        pos = 0
+
         n = len(pnls)
-        if n == 0:
-            summary_rows.append({"Setup": name, "Trades": 0, "Win%": "0.0%", "Avg Pts": "0.0", "Net Pts": "0.0"})
-        else:
-            arr = np.array(pnls)
-            wins = (arr > 0).sum()
-            summary_rows.append({
-                "Setup": name,
-                "Trades": n,
-                "Win%": f"{(wins / n) * 100:.1f}%",
-                "Avg Pts": f"{arr.mean():+.1f}",
-                "Net Pts": f"{arr.sum():+.0f}",
-            })
-    return pd.DataFrame(summary_rows)
+        arr = np.array(pnls) if n > 0 else np.array([0.0])
+        win_pct = (arr > 0).mean() * 100.0 if n > 0 else 0.0
+        summary_rows.append({
+            "Setup": s_name,
+            "Win%": f"{win_pct:.1f}%",
+            "Avg Pts": f"{arr.mean():+.1f}" if n > 0 else "0.0",
+            "Trades": n,
+            "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
+        })
 
-st.markdown("#### 20-Day Strategy Backtest (Net Spot Pts, -2 Pt Slippage)")
-bt_table = run_20d_diagnostic(res["chart_5m"])
-st.dataframe(bt_table, use_container_width=True, hide_index=True)
+    return pd.DataFrame(summary_rows), pd.DataFrame(all_trades)
+
+st.markdown("#### 20-Day Multi-Hour Diagnostic (-2 Pt Slippage)")
+bt_summary, bt_trades = run_20d_diagnostic(res["chart_5m"])
+st.dataframe(bt_summary, use_container_width=True, hide_index=True)
+
+csv_bytes = bt_trades.to_csv(index=False).encode("utf-8")
+st.download_button("Download Full Trade Log CSV", data=csv_bytes, file_name="nifty_20d_trades.csv", mime="text/csv", use_container_width=True)
 
 df_c = res["chart_5m"].copy()
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
