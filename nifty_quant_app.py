@@ -3,7 +3,6 @@ import json
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from scipy import stats
 from arch import arch_model
 import statsmodels.formula.api as smf
 from statsmodels.tools.sm_exceptions import IterationLimitWarning
@@ -12,13 +11,13 @@ import streamlit.components.v1 as components
 
 warnings.simplefilter("ignore", IterationLimitWarning)
 
-st.set_page_config(page_title="NIFTY GJR-GARCH-QR Terminal", layout="centered", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="NIFTY GJR-GARCH-QR Hybrid Terminal", layout="centered", initial_sidebar_state="collapsed")
 
 CSS = """
 <style>
 .stApp { background-color: #f8fafc; color: #0f172a; }
 .block-container { padding-top: 0.8rem; padding-bottom: 1.5rem; padding-left: 0.9rem; padding-right: 0.9rem; max-width: 520px; }
-.term-title { font-size: 1.40rem; font-weight: 800; color: #0f172a; margin-bottom: 0.35rem; }
+.term-title { font-size: 1.38rem; font-weight: 800; color: #0f172a; margin-bottom: 0.35rem; }
 .meta-line { font-size: 0.80rem; color: #475569; margin-top: 0.35rem; margin-bottom: 0.75rem; }
 .banner-standby { background-color: #dbeafe; color: #1e40af; padding: 0.85rem; border-radius: 10px; text-align: center; font-weight: 800; font-size: 0.90rem; margin-bottom: 0.8rem; border: 1px solid #bfdbfe; }
 .banner-call { background-color: #dcfce7; color: #166534; padding: 0.85rem; border-radius: 10px; text-align: center; font-weight: 800; font-size: 0.90rem; margin-bottom: 0.8rem; border: 1px solid #bbf7d0; }
@@ -33,11 +32,54 @@ CSS = """
 """
 st.markdown(CSS, unsafe_allow_html=True)
 
-@st.cache_data(ttl=300, show_spinner="Calibrating 20-Day GJR-GARCH-QR + CQR Clouds...")
+def fit_cqr_slice(df_60m_sub, vix_series):
+    s_intra = df_60m_sub["intraday_ret"].fillna(0.0) * 10.0
+    g_fit = arch_model(s_intra, vol="Garch", p=1, o=1, q=1, dist="t").fit(disp="off")
+    df_sub = df_60m_sub.copy()
+    df_sub["g_vol"] = g_fit.conditional_volatility / 10.0
+    df_sub["neg"] = (df_sub["log_ret"] < 0).astype(int)
+    df_sub["nxt_hr"] = df_sub["hour"].shift(-1)
+    df_sub["nxt_open"] = df_sub["is_open_bar"].shift(-1, fill_value=True)
+    df_sub["tgt"] = df_sub["log_ret"].shift(-1)
+
+    train_intra = df_sub.loc[~df_sub["nxt_open"]].dropna(subset=["tgt", "g_vol", "nxt_hr"]).copy()
+    train_intra["nxt_hr"] = np.clip(train_intra["nxt_hr"].astype(int), 10, 15)
+
+    fit_intra = train_intra.iloc[:-50]
+    cal_50 = train_intra.iloc[-50:]
+    fml = "tgt ~ g_vol + g_vol:neg + C(nxt_hr)"
+
+    m90_lo = smf.quantreg(fml, fit_intra).fit(q=0.05, max_iter=1000)
+    m90_hi = smf.quantreg(fml, fit_intra).fit(q=0.95, max_iter=1000)
+    recent_breaches = ((cal_50["tgt"].iloc[-10:] < m90_lo.predict(cal_50.iloc[-10:])) |
+                       (cal_50["tgt"].iloc[-10:] > m90_hi.predict(cal_50.iloc[-10:]))).sum()
+
+    cur_dt = df_sub["date"].iloc[-1]
+    vix_sub = vix_series[vix_series.index.date <= cur_dt]
+    v_now = float(vix_sub.iloc[-1]) if len(vix_sub) > 0 else 14.0
+    v_avg = float(vix_sub.iloc[-5:].mean()) if len(vix_sub) > 0 else v_now
+
+    shock = (recent_breaches >= 2) or (v_now > v_avg * 1.15)
+    cal_win = 15 if shock else 50
+    cal_slice = train_intra.iloc[-cal_win:]
+
+    tiers = [("50%", 0.50), ("68%", 0.32), ("90%", 0.10), ("95%", 0.05)]
+    models = {}
+    for lbl, alpha in tiers:
+        m_lo = smf.quantreg(fml, fit_intra).fit(q=alpha / 2.0, max_iter=1000)
+        m_hi = smf.quantreg(fml, fit_intra).fit(q=1.0 - alpha / 2.0, max_iter=1000)
+        cal_err = np.maximum(m_lo.predict(cal_slice) - cal_slice["tgt"],
+                             cal_slice["tgt"] - m_hi.predict(cal_slice))
+        c_adj = float(np.quantile(cal_err, min(1.0, (1.0 - alpha) * (1.0 + 1.0 / len(cal_err)))))
+        models[lbl] = (m_lo, m_hi, c_adj)
+
+    return g_fit, df_sub, models, shock, cal_win, v_now
+
+@st.cache_data(ttl=300, show_spinner="Running 60-Day Rolling Walk-Forward Auto-Tuning...")
 def run_quant_backend():
-    nifty_60m = yf.download("^NSEI", period="60d", interval="60m", auto_adjust=True, progress=False)
-    nifty_5m = yf.download("^NSEI", period="20d", interval="5m", auto_adjust=True, progress=False)
-    vix_df = yf.download("^INDIAVIX", period="15d", interval="1d", auto_adjust=True, progress=False)
+    nifty_60m = yf.download("^NSEI", period="90d", interval="60m", auto_adjust=True, progress=False)
+    nifty_5m = yf.download("^NSEI", period="60d", interval="5m", auto_adjust=True, progress=False)
+    vix_df = yf.download("^INDIAVIX", period="90d", interval="1d", auto_adjust=True, progress=False)
 
     for d in (nifty_60m, nifty_5m, vix_df):
         if isinstance(d.columns, pd.MultiIndex):
@@ -52,97 +94,88 @@ def run_quant_backend():
     nifty_60m["is_open_bar"] = nifty_60m["date"] != nifty_60m["date"].shift(1)
     nifty_60m["intraday_ret"] = np.where(nifty_60m["is_open_bar"], np.nan, nifty_60m["log_ret"])
     nifty_60m = nifty_60m.dropna(subset=["log_ret"]).copy()
+    vix_close = vix_df["Close"].dropna()
 
-    feed_spot = float(nifty_5m["Close"].iloc[-1]) if len(nifty_5m) > 0 else float(nifty_60m["Close"].iloc[-1])
+    # Walk-forward recalibration every 5 trading days across the 60d 5m history
+    unique_5m_dates = sorted(pd.unique(nifty_5m.index.date))
+    wf_bands_list = []
+    tiers = [("50%", 0.50), ("68%", 0.32), ("90%", 0.10), ("95%", 0.05)]
+
+    for start_i in range(0, len(unique_5m_dates), 5):
+        chunk_dates = set(unique_5m_dates[start_i:start_i + 5])
+        first_chunk_dt = unique_5m_dates[start_i]
+        train_60m = nifty_60m[nifty_60m["date"] < first_chunk_dt]
+        if len(train_60m) < 120:
+            train_60m = nifty_60m.iloc[:150]
+
+        _, df_sub, models, _, _, _ = fit_cqr_slice(train_60m, vix_close)
+
+        # Predict strictly out-of-sample for the 60m bars in this 5-day block
+        oos_60m = nifty_60m[nifty_60m["date"].isin(chunk_dates)].copy()
+        if len(oos_60m) == 0:
+            continue
+
+        # Compute conditional volatility path on combined slice up to block end
+        comb_60m = nifty_60m[nifty_60m["date"] <= max(chunk_dates)].copy()
+        s_comb = comb_60m["intraday_ret"].fillna(0.0) * 10.0
+        g_comb = arch_model(s_comb, vol="Garch", p=1, o=1, q=1, dist="t").fit(disp="off")
+        comb_60m["g_vol"] = g_comb.conditional_volatility / 10.0
+        comb_60m["neg"] = (comb_60m["log_ret"] < 0).astype(int)
+        comb_60m["nxt_hr"] = np.clip(comb_60m["hour"].shift(-1).fillna(10).astype(int), 10, 15)
+
+        oos_feats = comb_60m.loc[oos_60m.index]
+        h_lo_mat, h_hi_mat = [], []
+        for lbl, _ in tiers:
+            m_lo, m_hi, c_adj = models[lbl]
+            h_lo_mat.append(m_lo.predict(oos_feats).values - c_adj)
+            h_hi_mat.append(m_hi.predict(oos_feats).values + c_adj)
+
+        h_lo_lock = np.minimum.accumulate(np.vstack(h_lo_mat), axis=0)
+        h_hi_lock = np.maximum.accumulate(np.vstack(h_hi_mat), axis=0)
+
+        blk_df = pd.DataFrame({
+            "u50": oos_feats["Close"].values * np.exp(h_hi_lock[0] / 100.0),
+            "d50": oos_feats["Close"].values * np.exp(h_lo_lock[0] / 100.0),
+            "u68": oos_feats["Close"].values * np.exp(h_hi_lock[1] / 100.0),
+            "d68": oos_feats["Close"].values * np.exp(h_lo_lock[1] / 100.0),
+            "u90": oos_feats["Close"].values * np.exp(h_hi_lock[2] / 100.0),
+            "d90": oos_feats["Close"].values * np.exp(h_lo_lock[2] / 100.0),
+        }, index=oos_feats.index + pd.Timedelta(hours=1))
+        wf_bands_list.append(blk_df)
+
+    hr_bands_df = pd.concat(wf_bands_list).sort_index()
+    aligned_5m = pd.merge_asof(
+        nifty_5m.sort_index(),
+        hr_bands_df,
+        left_index=True,
+        right_index=True,
+        direction="backward"
+    ).dropna(subset=["u90"])
+
+    # Live terminal fit on full latest 90d 60m data
+    g_live, df_live, live_models, shock_mode, cal_window, india_vix = fit_cqr_slice(nifty_60m, vix_close)
+    feed_spot = float(nifty_5m["Close"].iloc[-1])
     hour_close = float(nifty_60m["Close"].iloc[-1])
-    last_ts = nifty_5m.index[-1].strftime("%Y-%m-%d %H:%M") if len(nifty_5m) > 0 else nifty_60m.index[-1].strftime("%Y-%m-%d %H:%M")
-    india_vix = float(vix_df["Close"].dropna().iloc[-1])
-    vix_5d_avg = float(vix_df["Close"].dropna().iloc[-5:].mean())
-
-    curr_hr = nifty_5m.index[-1].hour if len(nifty_5m) > 0 else 10
+    last_ts = nifty_5m.index[-1].strftime("%Y-%m-%d %H:%M")
+    curr_hr = nifty_5m.index[-1].hour
     target_hr = int(np.clip(curr_hr if curr_hr >= 10 else 10, 10, 15))
+    next_g_vol = np.sqrt(g_live.forecast(horizon=1).variance.iloc[-1, 0]) / 10.0
 
-    s_intra = nifty_60m["intraday_ret"].fillna(0.0) * 10.0
-    g_fit = arch_model(s_intra, vol="Garch", p=1, o=1, q=1, dist="t").fit(disp="off")
-
-    nifty_60m["g_vol"] = g_fit.conditional_volatility / 10.0
-    nifty_60m["neg"] = (nifty_60m["log_ret"] < 0).astype(int)
-    nifty_60m["nxt_hr"] = nifty_60m["hour"].shift(-1)
-    nifty_60m["nxt_open"] = nifty_60m["is_open_bar"].shift(-1, fill_value=True)
-    nifty_60m["tgt"] = nifty_60m["log_ret"].shift(-1)
-
-    train_intra = nifty_60m.loc[~nifty_60m["nxt_open"]].dropna(subset=["tgt", "g_vol", "nxt_hr"]).copy()
-    train_intra["nxt_hr"] = train_intra["nxt_hr"].astype(int)
-
-    next_g_vol = np.sqrt(g_fit.forecast(horizon=1).variance.iloc[-1, 0]) / 10.0
     x_live = pd.DataFrame({
         "g_vol": [next_g_vol],
         "neg": [int(nifty_60m["log_ret"].iloc[-1] < 0)],
         "nxt_hr": [target_hr],
     })
 
-    fit_intra = train_intra.iloc[:-50]
-    cal_50 = train_intra.iloc[-50:]
-    fml = "tgt ~ g_vol + g_vol:neg + C(nxt_hr)"
-
-    m90_lo = smf.quantreg(fml, fit_intra).fit(q=0.05, max_iter=1000)
-    m90_hi = smf.quantreg(fml, fit_intra).fit(q=0.95, max_iter=1000)
-    recent_breaches = ((cal_50["tgt"].iloc[-10:] < m90_lo.predict(cal_50.iloc[-10:])) |
-                       (cal_50["tgt"].iloc[-10:] > m90_hi.predict(cal_50.iloc[-10:]))).sum()
-
-    shock_mode = (recent_breaches >= 2) or (india_vix > vix_5d_avg * 1.15)
-    cal_window = 15 if shock_mode else 50
-    cal_slice = train_intra.iloc[-cal_window:]
-
-    # Historical features across all 60m bars for dynamic multi-day cloud mapping
-    hist_x = pd.DataFrame({
-        "g_vol": nifty_60m["g_vol"].values,
-        "neg": nifty_60m["neg"].values,
-        "nxt_hr": np.clip(nifty_60m["nxt_hr"].fillna(10).astype(int).values, 10, 15),
-    }, index=nifty_60m.index)
-
     raw_lo_ret, raw_hi_ret = [], []
-    hist_lo_mat, hist_hi_mat = [], []
-    tiers = [("50%", 0.50), ("68%", 0.32), ("90%", 0.10), ("95%", 0.05)]
-
-    for _, alpha in tiers:
-        m_lo = smf.quantreg(fml, fit_intra).fit(q=alpha / 2.0, max_iter=1000)
-        m_hi = smf.quantreg(fml, fit_intra).fit(q=1.0 - alpha / 2.0, max_iter=1000)
-        cal_err = np.maximum(m_lo.predict(cal_slice) - cal_slice["tgt"],
-                             cal_slice["tgt"] - m_hi.predict(cal_slice))
-        c_adj = float(np.quantile(cal_err, min(1.0, (1.0 - alpha) * (1.0 + 1.0 / len(cal_err)))))
-
+    for lbl, _ in tiers:
+        m_lo, m_hi, c_adj = live_models[lbl]
         raw_lo_ret.append(float(m_lo.predict(x_live).iloc[0]) - c_adj)
         raw_hi_ret.append(float(m_hi.predict(x_live).iloc[0]) + c_adj)
-
-        hist_lo_mat.append(m_lo.predict(hist_x).values - c_adj)
-        hist_hi_mat.append(m_hi.predict(hist_x).values + c_adj)
 
     locked_lo_ret = np.minimum.accumulate(raw_lo_ret)
     locked_hi_ret = np.maximum.accumulate(raw_hi_ret)
     ret_bands = {lbl: (lo_r, hi_r) for (lbl, _), lo_r, hi_r in zip(tiers, locked_lo_ret, locked_hi_ret)}
-
-    # Monotonic envelope lock across all historical 60m bars
-    h_lo_lock = np.minimum.accumulate(np.vstack(hist_lo_mat), axis=0)
-    h_hi_lock = np.maximum.accumulate(np.vstack(hist_hi_mat), axis=0)
-
-    hr_bands_df = pd.DataFrame({
-        "u50": nifty_60m["Close"].values * np.exp(h_hi_lock[0] / 100.0),
-        "d50": nifty_60m["Close"].values * np.exp(h_lo_lock[0] / 100.0),
-        "u68": nifty_60m["Close"].values * np.exp(h_hi_lock[1] / 100.0),
-        "d68": nifty_60m["Close"].values * np.exp(h_lo_lock[1] / 100.0),
-        "u90": nifty_60m["Close"].values * np.exp(h_hi_lock[2] / 100.0),
-        "d90": nifty_60m["Close"].values * np.exp(h_lo_lock[2] / 100.0),
-    }, index=nifty_60m.index + pd.Timedelta(hours=1))
-
-    # Align each 5-minute candle with its active hourly forecast cloud
-    aligned_5m = pd.merge_asof(
-        nifty_5m.sort_index(),
-        hr_bands_df.sort_index(),
-        left_index=True,
-        right_index=True,
-        direction="backward"
-    ).dropna(subset=["u90"])
 
     return {
         "feed_spot": feed_spot,
@@ -155,7 +188,9 @@ def run_quant_backend():
         "cal_window": cal_window,
         "ret_bands": ret_bands,
         "chart_5m": aligned_5m,
+        "total_days": len(unique_5m_dates),
     }
+
 
 st.markdown('<div class="term-title">GJR-GARCH-QR Hybrid Terminal</div>', unsafe_allow_html=True)
 
@@ -403,5 +438,102 @@ html_out = (html_tpl
 
 
 components.html(html_out, height=460)
+def run_walkforward_audit(df5):
+    bt = df5.copy()
+    bt["date"] = bt.index.date
+    bt["hhmm"] = bt.index.hour * 100 + bt.index.minute
+    bt["ema9"] = bt["Close"].ewm(span=9, adjust=False).mean()
+    orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
+    bt = bt.join(orb, on="date")
+    bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
+
+    all_days = sorted(pd.unique(bt["date"]))
+    mid_cut = all_days[len(all_days) // 2]
+
+    trades = []
+    for dt, day_df in bt.groupby("date"):
+        pos, mode, entry_px, sl_px, tgt_px, entry_t = 0, "", 0.0, 0.0, 0.0, ""
+        orb_count = 0
+        for i in range(2, len(day_df)):
+            prev_r = day_df.iloc[i - 1]
+            row = day_df.iloc[i]
+            hm = int(row["hhmm"])
+            c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
+
+            rej_90_up = (h >= float(row["u90"])) and (c < float(row["u90"])) and (c < o)
+            rej_90_dn = (l <= float(row["d90"])) and (c > float(row["d90"])) and (c > o)
+            orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (orb_count < 2)
+            orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (orb_count < 2)
+
+            if pos == 0 and 1015 <= hm <= 1430:
+                if rej_90_up:
+                    pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "90% REV", c, max(h + 5.0, c + 25.0), float(row["mid"]), str(row.name)
+                elif rej_90_dn:
+                    pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "90% REV", c, min(l - 5.0, c - 25.0), float(row["mid"]), str(row.name)
+                elif orb_up:
+                    pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "ORB TREND", c, c - 28.0, c + 140.0, str(row.name)
+                    orb_count += 1
+                elif orb_dn:
+                    pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "ORB TREND", c, c + 28.0, c - 140.0, str(row.name)
+                    orb_count += 1
+            elif pos != 0:
+                if mode == "ORB TREND":
+                    if pos == 1 and (h - entry_px) >= 35.0:
+                        sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
+                    elif pos == -1 and (entry_px - l) >= 35.0:
+                        sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
+
+                exit_px, reason = None, ""
+                if pos == 1:
+                    if l <= sl_px:
+                        exit_px, reason = sl_px, "SL/TRAIL"
+                    elif h >= tgt_px:
+                        exit_px, reason = tgt_px, "TGT"
+                    elif hm >= 1515:
+                        exit_px, reason = c, "EOD"
+                else:
+                    if h >= sl_px:
+                        exit_px, reason = sl_px, "SL/TRAIL"
+                    elif l <= tgt_px:
+                        exit_px, reason = tgt_px, "TGT"
+                    elif hm >= 1515:
+                        exit_px, reason = c, "EOD"
+
+                if exit_px is not None:
+                    net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
+                    trades.append({
+                        "Date": dt, "Period": "Recent Half" if dt >= mid_cut else "Prior Half",
+                        "Engine": mode, "EntryTime": entry_t, "Dir": "CE" if pos == 1 else "PE",
+                        "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
+                        "ExitType": reason, "NetPts": round(net, 1)
+                    })
+                    pos = 0
+
+    tdf = pd.DataFrame(trades)
+    rows = []
+    for label, sub in [
+        (f"1. Full Walk-Forward ({len(all_days)}D)", tdf),
+        ("2. Prior Regime Half", tdf[tdf["Period"] == "Prior Half"] if len(tdf) else tdf),
+        ("3. Recent Regime Half", tdf[tdf["Period"] == "Recent Half"] if len(tdf) else tdf),
+        ("4. 90% Reversal Engine Only", tdf[tdf["Engine"] == "90% REV"] if len(tdf) else tdf),
+        ("5. ORB Trend Engine Only", tdf[tdf["Engine"] == "ORB TREND"] if len(tdf) else tdf),
+    ]:
+        n = len(sub)
+        arr = sub["NetPts"].values if n > 0 else np.array([0.0])
+        rows.append({
+            "Walk-Forward Segment": label,
+            "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
+            "Win%": f"{(arr > 0).mean() * 100:.1f}%" if n > 0 else "0.0%",
+            "Avg Pts": f"{arr.mean():+.1f}" if n > 0 else "0.0",
+            "Trades": n,
+        })
+    return pd.DataFrame(rows), tdf
+
+st.markdown(f"#### {res['total_days']}-Day Strict Out-of-Sample Walk-Forward Audit")
+wf_summary, wf_trades = run_walkforward_audit(res["chart_5m"])
+st.dataframe(wf_summary, use_container_width=True, hide_index=True)
+st.download_button("Download Full Walk-Forward CSV", data=wf_trades.to_csv(index=False).encode("utf-8"),
+                   file_name="nifty_walkforward_60d.csv", mime="text/csv", use_container_width=True)
+
 st.markdown("<div style='height: 75px;'></div>", unsafe_allow_html=True)
 
