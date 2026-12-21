@@ -183,8 +183,135 @@ render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
     f"GATE (-68%) : {bands['68%'][0]:.2f} ({vrp_short})",
     f"TARG (-90%) : {bands['90%'][0]:.2f} | Max 95%: {bands['95%'][0]:.2f}"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
+import json
+import streamlit.components.v1 as components
 
-df_c = res["chart_5m"]
+df_c = res["chart_5m"].copy()
+# Convert IST timestamps to Unix seconds adjusted so Lightweight Charts displays IST clock labels
+ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
+
+candles_data = [
+    {
+        "time": int(t),
+        "open": round(float(o), 2),
+        "high": round(float(h), 2),
+        "low": round(float(l), 2),
+        "close": round(float(c), 2),
+    }
+    for t, o, h, l, c in zip(ist_epoch, df_c["Open"], df_c["High"], df_c["Low"], df_c["Close"])
+]
+
+levels_data = [
+    {"price": round(bands["90%"][1], 2), "color": "#9333ea", "title": "90% H", "width": 2, "style": 2},
+    {"price": round(bands["68%"][1], 2), "color": "#0284c7", "title": "68% H", "width": 2, "style": 2},
+    {"price": round(bands["50%"][1], 2), "color": "#0f172a", "title": "50% H", "width": 2, "style": 0},
+    {"price": round(live_spot, 2),       "color": "#16a34a", "title": "SPOT",  "width": 1, "style": 1},
+    {"price": round(bands["50%"][0], 2), "color": "#0f172a", "title": "50% L", "width": 2, "style": 0},
+    {"price": round(bands["68%"][0], 2), "color": "#0284c7", "title": "68% L", "width": 2, "style": 2},
+    {"price": round(bands["90%"][0], 2), "color": "#9333ea", "title": "90% L", "width": 2, "style": 2},
+]
+
+st.caption("Purple: 90% Band | Blue: 68% Band | Black: 50% Chop Box | Pinch to Zoom")
+
+tv_html = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script src="https://unpkg.com"></script>
+<style>
+  body {{ margin: 0; padding: 0; background: #f8fafc; overflow: hidden; }}
+  #tvchart {{ width: 100%; height: 420px; border-radius: 10px; border: 1px solid #cbd5e1; }}
+</style>
+</head>
+<body>
+<div id="tvchart"></div>
+<script>
+  const chart = LightweightCharts.createChart(document.getElementById('tvchart'), {{
+    layout: {{ background: {{ type: 'solid', color: '#f1f5f9' }}, textColor: '#1e293b', fontSize: 11 }},
+    grid: {{ vertLines: {{ color: 'rgba(148,163,184,0.2)' }}, horzLines: {{ color: 'rgba(148,163,184,0.25)' }} }},
+    rightPriceScale: {{ borderColor: '#cbd5e1', scaleMargins: {{ top: 0.12, bottom: 0.12 }} }},
+    timeScale: {{ borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 }},
+    handleScroll: {{ vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true }},
+    handleScale: {{ pinch: true, axisPressedMouseMove: true }}
+  }});
+
+  const candleSeries = chart.addCandlestickSeries({{
+    upColor: '#16a34a', downColor: '#ef4444',
+    borderUpColor: '#16a34a', borderDownColor: '#ef4444',
+    wickUpColor: '#16a34a', wickDownColor: '#ef4444',
+    priceLineVisible: false
+  }});
+
+  candleSeries.setData({json.dumps(candles_data)});
+
+  const levels = {json.dumps(levels_data)};
+  levels.forEach(lvl => {{
+    candleSeries.createPriceLine({{
+      price: lvl.price,
+      color: lvl.color,
+      lineWidth: lvl.width,
+      lineStyle: lvl.style,
+      axisLabelVisible: true,
+      title: lvl.title
+    }});
+  }});
+
+  chart.timeScale().fitContent();
+</script>
+</body>
+</html>
+"""
+
+components.html(tv_html, height=430)
+
+  levels.forEach(lvl => {{
+    candleSeries.createPriceLine({{
+      price: lvl.price,
+      color: lvl.color,
+      lineWidth: lvl.width,
+      lineStyle: lvl.style,
+      axisLabelVisible: true,
+      title: lvl.title
+    }});
+  }});
+
+  chart.timeScale().fitContent();
+</script>
+</body>
+</html>
+"""
+
+components.html(tv_html, height=430)
+
+    upColor: '#16a34a', downColor: '#ef4444',
+    borderUpColor: '#16a34a', borderDownColor: '#ef4444',
+    wickUpColor: '#16a34a', wickDownColor: '#ef4444',
+    priceLineVisible: false
+  }});
+
+  candleSeries.setData({json.dumps(candles_data)});
+
+  const levels = {json.dumps(levels_data)};
+  levels.forEach(lvl => {{
+    candleSeries.createPriceLine({{
+      price: lvl.price,
+      color: lvl.color,
+      lineWidth: lvl.width,
+      lineStyle: lvl.style,
+      axisLabelVisible: true,
+      title: lvl.title
+    }});
+  }});
+
+  chart.timeScale().fitContent();
+</script>
+</body>
+</html>
+"""
+
+components.html(tv_html, height=430)
+["chart_5m"]
 x_vals = list(range(len(df_c)))
 x_text = df_c.index.strftime("%H:%M")
 
