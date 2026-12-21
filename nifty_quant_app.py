@@ -218,7 +218,6 @@ tv_html = f"""
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<script src="https://unpkg.com"></script>
 <style>
   body {{ margin: 0; padding: 0; background: #f8fafc; overflow: hidden; }}
   #tvchart {{ width: 100%; height: 420px; border-radius: 10px; border: 1px solid #cbd5e1; }}
@@ -227,37 +226,44 @@ tv_html = f"""
 <body>
 <div id="tvchart"></div>
 <script>
-  const chart = LightweightCharts.createChart(document.getElementById('tvchart'), {{
-    layout: {{ background: {{ type: 'solid', color: '#f1f5f9' }}, textColor: '#1e293b', fontSize: 11 }},
-    grid: {{ vertLines: {{ color: 'rgba(148,163,184,0.2)' }}, horzLines: {{ color: 'rgba(148,163,184,0.25)' }} }},
-    rightPriceScale: {{ borderColor: '#cbd5e1', scaleMargins: {{ top: 0.12, bottom: 0.12 }} }},
-    timeScale: {{ borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 }},
-    handleScroll: {{ vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true }},
-    handleScale: {{ pinch: true, axisPressedMouseMove: true }}
-  }});
-
-  const candleSeries = chart.addCandlestickSeries({{
-    upColor: '#16a34a', downColor: '#ef4444',
-    borderUpColor: '#16a34a', borderDownColor: '#ef4444',
-    wickUpColor: '#16a34a', wickDownColor: '#ef4444',
-    priceLineVisible: false
-  }});
-
-  candleSeries.setData({json.dumps(candles_data)});
-
-  const levels = {json.dumps(levels_data)};
-  levels.forEach(lvl => {{
-    candleSeries.createPriceLine({{
-      price: lvl.price,
-      color: lvl.color,
-      lineWidth: lvl.width,
-      lineStyle: lvl.style,
-      axisLabelVisible: true,
-      title: lvl.title
+  function initChart() {{
+    const chart = LightweightCharts.createChart(document.getElementById('tvchart'), {{
+      layout: {{ background: {{ type: 'solid', color: '#f1f5f9' }}, textColor: '#1e293b', fontSize: 11 }},
+      grid: {{ vertLines: {{ color: 'rgba(148,163,184,0.2)' }}, horzLines: {{ color: 'rgba(148,163,184,0.25)' }} }},
+      rightPriceScale: {{ borderColor: '#cbd5e1', scaleMargins: {{ top: 0.12, bottom: 0.12 }} }},
+      timeScale: {{ borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 }},
+      handleScroll: {{ vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true }},
+      handleScale: {{ pinch: true, axisPressedMouseMove: true }}
     }});
-  }});
 
-  chart.timeScale().fitContent();
+    const candleSeries = chart.addCandlestickSeries({{
+      upColor: '#16a34a', downColor: '#ef4444',
+      borderUpColor: '#16a34a', borderDownColor: '#ef4444',
+      wickUpColor: '#16a34a', wickDownColor: '#ef4444',
+      priceLineVisible: false
+    }});
+
+    candleSeries.setData({json.dumps(candles_data)});
+
+    const levels = {json.dumps(levels_data)};
+    levels.forEach(lvl => {{
+      candleSeries.createPriceLine({{
+        price: lvl.price,
+        color: lvl.color,
+        lineWidth: lvl.width,
+        lineStyle: lvl.style,
+        axisLabelVisible: true,
+        title: lvl.title
+      }});
+    }});
+
+    chart.timeScale().fitContent();
+  }}
+
+  const s = document.createElement('script');
+  s.src = 'https://' + 'https://unpkg.com';
+  s.onload = initChart;
+  document.head.appendChild(s);
 </script>
 </body>
 </html>
