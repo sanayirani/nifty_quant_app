@@ -297,6 +297,7 @@ def run_20d_diagnostic(df5):
                 last_c = float(hr_grp["Close"].iloc[-1])
 
 # --- 20-DAY CONTINUOUS MULTI-HOUR BACKTEST + WORKING CSV EXPORT ---
+
 def run_20d_diagnostic(df5):
     bt = df5.copy()
     bt["date"] = bt.index.date
@@ -306,10 +307,10 @@ def run_20d_diagnostic(df5):
     bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
 
     setups = [
-        "1. Old 50% Chase (Baseline)",
-        "2. 68% Band Rejection Fade",
-        "3. 90% Extreme Band Reversal",
-        "4. ORB Trend + Midline Pullback",
+        "1. 50% Fade -> Midline",
+        "2. 50% Fade -> Opposite 50%",
+        "3. 50% Fade (Inside ORB Only)",
+        "4. Combo: ORB 50% + 90% Extr",
     ]
     summary_rows, all_trades = [], []
 
@@ -318,33 +319,41 @@ def run_20d_diagnostic(df5):
         for dt, day_df in bt.groupby("date"):
             pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
             for i in range(1, len(day_df)):
-                prev_r = day_df.iloc[i - 1]
                 row = day_df.iloc[i]
                 hm = int(row["hhmm"])
                 c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
 
+                in_orb = pd.notna(row["orb_hi"]) and (c <= float(row["orb_hi"])) and (c >= float(row["orb_lo"]))
+                rej_up50 = (h >= float(row["u50"])) and (c < float(row["u50"])) and (c < o)
+                rej_dn50 = (l <= float(row["d50"])) and (c > float(row["d50"])) and (c > o)
+                rej_up90 = (h >= float(row["u90"])) and (c < float(row["u90"])) and (c < o)
+                rej_dn90 = (l <= float(row["d90"])) and (c > float(row["d90"])) and (c > o)
+
                 if pos == 0 and 1015 <= hm <= 1430:
                     if s_idx == 1:
-                        if c > row["u50"]:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 20.0, float(row["u68"]), str(row.name)
-                        elif c < row["d50"]:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 20.0, float(row["d68"]), str(row.name)
+                        if rej_up50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["mid"]), str(row.name)
+                        elif rej_dn50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["mid"]), str(row.name)
                     elif s_idx == 2:
-                        if h >= row["u68"] and c < row["u68"] and c < o:
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, max(h + 5.0, c + 22.0), float(row["mid"]), str(row.name)
-                        elif l <= row["d68"] and c > row["d68"] and c > o:
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, min(l - 5.0, c - 22.0), float(row["mid"]), str(row.name)
-                    elif s_idx == 3:
-                        if h >= row["u90"] and c < row["u90"] and c < o:
+                        if rej_up50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
+                        elif rej_dn50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
+                    elif s_idx == 3 and in_orb:
+                        if rej_up50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
+                        elif rej_dn50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
+                    elif s_idx == 4:
+                        if rej_up90:
                             pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, float(row["mid"]), str(row.name)
-                        elif l <= row["d90"] and c > row["d90"] and c > o:
+                        elif rej_dn90:
                             pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, float(row["mid"]), str(row.name)
-                    elif s_idx == 4 and pd.notna(row["orb_hi"]):
-                        # Trend day above ORB High: buy dip near midline when 5m turns green
-                        if c > row["orb_hi"] and l <= row["mid"] and c > row["mid"] and c > float(prev_r["High"]):
-                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 25.0, c + 45.0, str(row.name)
-                        elif c < row["orb_lo"] and h >= row["mid"] and c < row["mid"] and c < float(prev_r["Low"]):
-                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 25.0, c - 45.0, str(row.name)
+                        elif in_orb and rej_up50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = -1, c, float(row["u68"]) + 3.0, float(row["d50"]), str(row.name)
+                        elif in_orb and rej_dn50:
+                            pos, entry_px, sl_px, tgt_px, entry_t = 1, c, float(row["d68"]) - 3.0, float(row["u50"]), str(row.name)
 
                 elif pos != 0:
                     exit_px, reason = None, ""
@@ -366,8 +375,11 @@ def run_20d_diagnostic(df5):
                     if exit_px is not None:
                         net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
                         pnls.append(net)
-                        all_trades.append({"Setup": s_name, "EntryTime": entry_t, "Dir": "CE" if pos == 1 else "PE",
-                                           "Entry": round(entry_px, 1), "Exit": round(exit_px, 1), "ExitType": reason, "NetPts": round(net, 1)})
+                        all_trades.append({
+                            "Setup": s_name, "EntryTime": entry_t, "Dir": "CE" if pos == 1 else "PE",
+                            "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
+                            "ExitType": reason, "NetPts": round(net, 1)
+                        })
                         pos = 0
 
         n = len(pnls)
@@ -375,10 +387,10 @@ def run_20d_diagnostic(df5):
         win_pct = (arr > 0).mean() * 100.0 if n > 0 else 0.0
         summary_rows.append({
             "Setup": s_name,
+            "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
             "Win%": f"{win_pct:.1f}%",
             "Avg Pts": f"{arr.mean():+.1f}" if n > 0 else "0.0",
             "Trades": n,
-            "Net Pts": f"{arr.sum():+.0f}" if n > 0 else "0",
         })
 
     return pd.DataFrame(summary_rows), pd.DataFrame(all_trades)
