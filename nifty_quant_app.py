@@ -156,30 +156,7 @@ def run_quant_backend():
         "ret_bands": ret_bands,
         "chart_5m": aligned_5m,
     }
-st.markdown('<div class="term-title">GJR-GARCH-QR Mobile Terminal</div>', unsafe_allow_html=True)
 
-manual_spot = st.number_input("Hourly Close / Live NIFTY Spot (0 = Auto Feed)", min_value=0.0, value=0.0, step=5.0, format="%.2f")
-
-if st.button("Refresh Data", use_container_width=True):
-    st.cache_data.clear()
-    st.rerun()
-
-res = run_quant_backend()
-anchor_spot = manual_spot if manual_spot > 0 else res["hour_close"]
-live_spot = manual_spot if manual_spot > 0 else res["feed_spot"]
-
-bands = {
-    lbl: (anchor_spot * np.exp(lo_r / 100.0), anchor_spot * np.exp(hi_r / 100.0))
-    for lbl, (lo_r, hi_r) in res["ret_bands"].items()
-}
-
-vix_90_pts = 2.0 * 1.645 * ((res["vix"] / np.sqrt(252.0 * 6.25)) / 100.0) * anchor_spot
-mod_90_pts = bands["90%"][1] - bands["90%"][0]
-vrp_pts = vix_90_pts - mod_90_pts
-vrp_short = "SCALP BIAS" if vrp_pts > 25 else "RUNNER BIAS"
-
-ce_strike = int(round(bands["50%"][1] / 50.0) * 50)
-pe_strike = int(round(bands["50%"][0] / 50.0) * 50)
 
 st.markdown('<div class="term-title">GJR-GARCH-QR Mobile Terminal</div>', unsafe_allow_html=True)
 
