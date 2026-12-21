@@ -186,87 +186,161 @@ render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
 import json
 import streamlit.components.v1 as components
 
+import json
+import streamlit.components.v1 as components
+
 df_c = res["chart_5m"].copy()
-# Convert IST timestamps to Unix seconds adjusted so Lightweight Charts displays IST clock labels
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
 
-candles_data = [
-    {
-        "time": int(t),
-        "open": round(float(o), 2),
-        "high": round(float(h), 2),
-        "low": round(float(l), 2),
-        "close": round(float(c), 2),
-    }
-    for t, o, h, l, c in zip(ist_epoch, df_c["Open"], df_c["High"], df_c["Low"], df_c["Close"])
-]
+c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
 
-levels_data = [
-    {"price": round(bands["90%"][1], 2), "color": "#9333ea", "title": "90% H", "width": 2, "style": 2},
-    {"price": round(bands["68%"][1], 2), "color": "#0284c7", "title": "68% H", "width": 2, "style": 2},
-    {"price": round(bands["50%"][1], 2), "color": "#0f172a", "title": "50% H", "width": 2, "style": 0},
-    {"price": round(live_spot, 2),       "color": "#16a34a", "title": "SPOT",  "width": 1, "style": 1},
-    {"price": round(bands["50%"][0], 2), "color": "#0f172a", "title": "50% L", "width": 2, "style": 0},
-    {"price": round(bands["68%"][0], 2), "color": "#0284c7", "title": "68% L", "width": 2, "style": 2},
-    {"price": round(bands["90%"][0], 2), "color": "#9333ea", "title": "90% L", "width": 2, "style": 2},
-]
+for t, o, h, l, c in zip(ist_epoch, df_c["Open"], df_c["High"], df_c["Low"], df_c["Close"]):
+    ts_i = int(t)
+    c_pts.append({"time": ts_i, "open": round(float(o), 2), "high": round(float(h), 2), "low": round(float(l), 2), "close": round(float(c), 2)})
+    u90_pts.append({"time": ts_i, "value": round(bands["90%"][1], 2)})
+    d90_pts.append({"time": ts_i, "value": round(bands["90%"][0], 2)})
+    u68_pts.append({"time": ts_i, "value": round(bands["68%"][1], 2)})
+    d68_pts.append({"time": ts_i, "value": round(bands["68%"][0], 2)})
+    u50_pts.append({"time": ts_i, "value": round(bands["50%"][1], 2)})
+    d50_pts.append({"time": ts_i, "value": round(bands["50%"][0], 2)})
 
-st.caption("Purple: 90% Band | Blue: 68% Band | Black: 50% Chop Box | Pinch to Zoom")
+# Extend cloud 3 bars forward so you have clean visual runway ahead of the live candle
+last_ts_i = int(ist_epoch[-1])
+for step in (1, 2, 3):
+    fwd_ts = last_ts_i + step * 300
+    u90_pts.append({"time": fwd_ts, "value": round(bands["90%"][1], 2)})
+    d90_pts.append({"time": fwd_ts, "value": round(bands["90%"][0], 2)})
+    u68_pts.append({"time": fwd_ts, "value": round(bands["68%"][1], 2)})
+    d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
+    u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
+    d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
 
-tv_html = f"""
+html_tpl = """
 <!DOCTYPE html>
 <html>
 <head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<style>
-  body {{ margin: 0; padding: 0; background: #f8fafc; overflow: hidden; }}
-  #tvchart {{ width: 100%; height: 420px; border-radius: 10px; border: 1px solid #cbd5e1; }}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="__CDN__"></script>
 </head>
-<body>
-<div id="tvchart"></div>
+<body style="margin:0;padding:4px;background:#ffffff;font-family:sans-serif;">
+<div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
+  <span style="color:#ab47bc;">■ 90% Cloud</span> &nbsp;
+  <span style="color:#2196f3;">■ 68% Cloud</span> &nbsp;
+  <span style="color:#263238;">■ 50% Chop Box</span> &nbsp;
+  <span style="color:#16a34a;">— Spot</span>
+</div>
+<div id="tv" style="width:100%;height:420px;"></div>
 <script>
-  function initChart() {{
-    const chart = LightweightCharts.createChart(document.getElementById('tvchart'), {{
-      layout: {{ background: {{ type: 'solid', color: '#f1f5f9' }}, textColor: '#1e293b', fontSize: 11 }},
-      grid: {{ vertLines: {{ color: 'rgba(148,163,184,0.2)' }}, horzLines: {{ color: 'rgba(148,163,184,0.25)' }} }},
-      rightPriceScale: {{ borderColor: '#cbd5e1', scaleMargins: {{ top: 0.12, bottom: 0.12 }} }},
-      timeScale: {{ borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 }},
-      handleScroll: {{ vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true }},
-      handleScale: {{ pinch: true, axisPressedMouseMove: true }}
-    }});
+const el = document.getElementById('tv');
+const chart = LightweightCharts.createChart(el, {
+  width: el.clientWidth || 360,
+  height: 420,
+  layout: { background: { type: 'solid', color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
+  grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+  rightPriceScale: { borderColor: '#cbd5e1', autoScale: true },
+  timeScale: { borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+  handleScroll: { horzTouchDrag: true, vertTouchDrag: true },
+  handleScale: { pinch: true, axisPressedMouseMove: true, axisTouchDrag: true }
+});
 
-    const candleSeries = chart.addCandlestickSeries({{
-      upColor: '#16a34a', downColor: '#ef4444',
-      borderUpColor: '#16a34a', borderDownColor: '#ef4444',
-      wickUpColor: '#16a34a', wickDownColor: '#ef4444',
-      priceLineVisible: false
-    }});
+class CloudBandPrimitive {
+  constructor(upData, dnData, fillStyle) {
+    this._up = upData;
+    this._dn = dnData;
+    this._fill = fillStyle;
+  }
+  updateAllViews() {}
+  paneViews() {
+    return [{
+      renderer: () => ({
+        draw: (target) => {
+          target.useBitmapCoordinateSpace(scope => {
+            const ctx = scope.context;
+            const ts = chart.timeScale();
+            const series = this._series;
+            if (!series || this._up.length < 2) return;
+            ctx.save();
+            ctx.beginPath();
+            let started = false;
+            for (let i = 0; i < this._up.length; i++) {
+              const x = ts.timeToCoordinate(this._up[i].time);
+              const y = series.priceToCoordinate(this._up[i].value);
+              if (x !== null && y !== null) {
+                const bx = x * scope.horizontalPixelRatio;
+                const by = y * scope.verticalPixelRatio;
+                if (!started) { ctx.moveTo(bx, by); started = true; }
+                else ctx.lineTo(bx, by);
+              }
+            }
+            for (let i = this._dn.length - 1; i >= 0; i--) {
+              const x = ts.timeToCoordinate(this._dn[i].time);
+              const y = series.priceToCoordinate(this._dn[i].value);
+              if (x !== null && y !== null) {
+                ctx.lineTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+              }
+            }
+            ctx.closePath();
+            ctx.fillStyle = this._fill;
+            ctx.fill();
+            ctx.restore();
+          });
+        }
+      })
+    }];
+  }
+  attached(param) { this._series = param.series; }
+}
 
-    candleSeries.setData({json.dumps(candles_data)});
+// 1. 90% Outer Purple Cloud (LineSeries forces Y-axis autoScale to include 90% bands!)
+const u90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% H' });
+const d90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% L' });
+u90Line.setData(__U90__);
+d90Line.setData(__D90__);
+u90Line.attachPrimitive(new CloudBandPrimitive(__U90__, __D90__, 'rgba(171, 71, 188, 0.14)'));
 
-    const levels = {json.dumps(levels_data)};
-    levels.forEach(lvl => {{
-      candleSeries.createPriceLine({{
-        price: lvl.price,
-        color: lvl.color,
-        lineWidth: lvl.width,
-        lineStyle: lvl.style,
-        axisLabelVisible: true,
-        title: lvl.title
-      }});
-    }});
+// 2. 68% Inner Blue Cloud
+const u68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% H' });
+const d68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% L' });
+u68Line.setData(__U68__);
+d68Line.setData(__D68__);
+u68Line.attachPrimitive(new CloudBandPrimitive(__U68__, __D68__, 'rgba(33, 150, 243, 0.20)'));
 
-    chart.timeScale().fitContent();
-  }}
+// 3. 50% Core Chop Box
+const u50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% H' });
+const d50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% L' });
+u50Line.setData(__U50__);
+d50Line.setData(__D50__);
+u50Line.attachPrimitive(new CloudBandPrimitive(__U50__, __D50__, 'rgba(38, 50, 56, 0.10)'));
 
-  const s = document.createElement('script');
-  s.src = ['https:/', 'unpkg.com', 'lightweight-charts@4.2.0', 'dist', 'lightweight-charts.standalone.production.js'].join('/');
-  s.onload = initChart;
-  document.head.appendChild(s);
+// 4. 5-Minute Candlesticks
+const candles = chart.addCandlestickSeries({
+  upColor: '#16a34a', downColor: '#dc2626', borderVisible: false,
+  wickUpColor: '#16a34a', wickDownColor: '#dc2626'
+});
+candles.setData(__C__);
+chart.timeScale().setVisibleLogicalRange({ from: __FROM__, to: __TO__ });
 </script>
 </body>
 </html>
 """
 
-components.html(tv_html, height=430)
+p1 = ["https:/", "cdn.jsdelivr.net"].join("/")
+p2 = "/npm/lightweight-charts@4.1.3/"
+p3 = "dist/lightweight-charts.standalone.production.js"
+full_cdn = p1 + p2 + p3
+
+html_out = (html_tpl
+    .replace("__CDN__", full_cdn)
+    .replace("__U90__", json.dumps(u90_pts))
+    .replace("__D90__", json.dumps(d90_pts))
+    .replace("__U68__", json.dumps(u68_pts))
+    .replace("__D68__", json.dumps(d68_pts))
+    .replace("__U50__", json.dumps(u50_pts))
+    .replace("__D50__", json.dumps(d50_pts))
+    .replace("__C__", json.dumps(c_pts))
+    .replace("__FROM__", str(max(0, len(c_pts) - 35)))
+    .replace("__TO__", str(len(c_pts) + 3))
+)
+
+components.html(html_out, height=460)
+st.markdown("<div style='height: 75px;'></div>", unsafe_allow_html=True)
