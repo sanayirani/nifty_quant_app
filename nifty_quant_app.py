@@ -157,8 +157,7 @@ def run_quant_backend():
         "chart_5m": aligned_5m,
     }
 
-
-st.markdown('<div class="term-title">GJR-GARCH-QR Mobile Terminal</div>', unsafe_allow_html=True)
+st.markdown('<div class="term-title">GJR-GARCH-QR Hybrid Terminal</div>', unsafe_allow_html=True)
 
 manual_spot = st.number_input("Hourly Close / Live NIFTY Spot (0 = Auto Feed)", min_value=0.0, value=0.0, step=5.0, format="%.2f")
 
@@ -175,25 +174,48 @@ bands = {
     for lbl, (lo_r, hi_r) in res["ret_bands"].items()
 }
 
+df_c = res["chart_5m"].copy()
+df_c["date"] = df_c.index.date
+df_c["hhmm"] = df_c.index.hour * 100 + df_c.index.minute
+today_dt = df_c["date"].iloc[-1]
+today_df = df_c[df_c["date"] == today_dt]
+orb_slice = today_df[today_df["hhmm"] <= 1010]
+orb_hi = float(orb_slice["High"].max()) if len(orb_slice) > 0 else float(today_df["High"].iloc[0])
+orb_lo = float(orb_slice["Low"].min()) if len(orb_slice) > 0 else float(today_df["Low"].iloc[0])
+mid_50 = 0.5 * (bands["50%"][0] + bands["50%"][1])
+
+last_bar = today_df.iloc[-1]
+prev_bar = today_df.iloc[-2] if len(today_df) > 1 else last_bar
+c_last, h_last, l_last, o_last = float(last_bar["Close"]), float(last_bar["High"]), float(last_bar["Low"]), float(last_bar["Open"])
+
 vix_90_pts = 2.0 * 1.645 * ((res["vix"] / np.sqrt(252.0 * 6.25)) / 100.0) * anchor_spot
 mod_90_pts = bands["90%"][1] - bands["90%"][0]
 vrp_pts = vix_90_pts - mod_90_pts
 vrp_short = "SCALP BIAS" if vrp_pts > 25 else "RUNNER BIAS"
 
-ce_strike = int(round(bands["50%"][1] / 50.0) * 50)
-pe_strike = int(round(bands["50%"][0] / 50.0) * 50)
+ce_strike = int(round(live_spot / 50.0) * 50)
+pe_strike = int(round(live_spot / 50.0) * 50)
 
-st.markdown(f'<div class="meta-line">Last Feed: {res["last_ts"]} ({live_spot:.2f}) | VIX: {res["vix"]:.2f} | VRP: {vrp_pts:+.0f} pts</div>', unsafe_allow_html=True)
+st.markdown(f'<div class="meta-line">Last Feed: {res["last_ts"]} ({live_spot:.2f}) | VIX: {res["vix"]:.2f} | ORB: {orb_lo:.1f}–{orb_hi:.1f}</div>', unsafe_allow_html=True)
 
-if live_spot > bands["50%"][1]:
-    st.markdown(f'<div class="banner-call">CALL BREAKOUT ACTIVE - SPOT ABOVE {bands["50%"][1]:.1f} (GATE: {bands["68%"][1]:.1f})</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE LONG CE ZONE - Hard Spot SL: {bands['50%'][1] - 20:.1f} | Gate: {bands['68%'][1]:.1f}"
-elif live_spot < bands["50%"][0]:
-    st.markdown(f'<div class="banner-put">PUT BREAKDOWN ACTIVE - SPOT BELOW {bands["50%"][0]:.1f} (GATE: {bands["68%"][0]:.1f})</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE LONG PE ZONE - Hard Spot SL: {bands['50%'][0] + 20:.1f} | Gate: {bands['68%'][0]:.1f}"
+rej_90_up = (h_last >= bands["90%"][1]) and (c_last < bands["90%"][1]) and (c_last < o_last)
+rej_90_dn = (l_last <= bands["90%"][0]) and (c_last > bands["90%"][0]) and (c_last > o_last)
+
+if rej_90_dn:
+    st.markdown(f'<div class="banner-call">90% EXTREME REVERSAL CE - BOUNCE OFF {bands["90%"][0]:.1f} -> TGT {mid_50:.1f}</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE REVERSAL CE - SL: {min(l_last - 5.0, c_last - 25.0):.1f} | Midline Tgt: {mid_50:.1f}"
+elif rej_90_up:
+    st.markdown(f'<div class="banner-put">90% EXTREME REVERSAL PE - REJECTED {bands["90%"][1]:.1f} -> TGT {mid_50:.1f}</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE REVERSAL PE - SL: {max(h_last + 5.0, c_last + 25.0):.1f} | Midline Tgt: {mid_50:.1f}"
+elif live_spot > orb_hi:
+    st.markdown(f'<div class="banner-call">ORB TREND RUNNER CE ACTIVE - ABOVE {orb_hi:.1f} (TRAIL 9-EMA)</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE TREND CE - Init SL: {live_spot - 28.0:.1f} | Trail BE+9EMA after +35 pts"
+elif live_spot < orb_lo:
+    st.markdown(f'<div class="banner-put">ORB TREND RUNNER PE ACTIVE - BELOW {orb_lo:.1f} (TRAIL 9-EMA)</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE TREND PE - Init SL: {live_spot + 28.0:.1f} | Trail BE+9EMA after +35 pts"
 else:
-    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE 50% CHOP BOX ({bands["50%"][0]:.1f} to {bands["50%"][1]:.1f})</div>', unsafe_allow_html=True)
-    port_msg = f"FLAT - Waiting for 5m Close Outside {bands['50%'][0]:.1f} / {bands['50%'][1]:.1f} ({vrp_short})"
+    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE 10:15 ORB ({orb_lo:.1f} to {orb_hi:.1f}) | NO CHOP TRADES</div>', unsafe_allow_html=True)
+    port_msg = f"FLAT - Wait for 5m Close > {orb_hi:.1f} / < {orb_lo:.1f} OR 90% Cloud Rejection"
 
 lock_txt = f"SHOCK ADAPT ({res['cal_window']}-bar)" if res["shock_mode"] else "NORMAL (50-bar Stable)"
 
@@ -201,28 +223,183 @@ def render_card(hdr_cls, title, lines, strike_line=""):
     body = "<br>".join(lines)
     st.markdown(f'<div class="state-card"><div class="{hdr_cls}">{title}</div><div class="mono-block">{body}</div>{strike_line}</div>', unsafe_allow_html=True)
 
-render_card("card-hdr-neutral", "PORTFOLIO & REGIME STATE", [
+render_card("card-hdr-neutral", "HYBRID PORTFOLIO & REGIME STATE (+227 PT BACKTEST)", [
     port_msg,
-    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 IST"
+    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 | 50% Mid: {mid_50:.1f}"
 ])
 
-render_card("card-hdr-ce", "CALL ENGINE (GJR-GARCH + CQR | Upside)", [
-    f"Lock Status : Hour {res['target_hr']}:15 ({lock_txt})",
-    f"Vol / VRP   : GARCH {res['g_vol']:.3f}% | VRP {vrp_pts:+.1f} pts",
-    f"BUY CE (+50%): > {bands['50%'][1]:.2f} (5m Close)",
-    f"GATE (+68%) : {bands['68%'][1]:.2f} ({vrp_short})",
-    f"TARG (+90%) : {bands['90%'][1]:.2f} | Max 95%: {bands['95%'][1]:.2f}"
+render_card("card-hdr-ce", "CALL ENGINE (ORB Trend Breakout + 90% L Reversal)", [
+    f"1. TREND BUY CE : 5m Close > {orb_hi:.2f} (10:15 ORB High)",
+    f"   Trend Exit   : -28 pt SL | Trail 9-EMA after +35 pts",
+    f"2. REV BUY CE   : 5m Green Reject off 90% L ({bands['90%'][0]:.2f})",
+    f"   Reversal Tgt : {mid_50:.2f} (50% Midpoint) | SL: -25 pts",
+    f"Cloud Context   : 68% H {bands['68%'][1]:.2f} | 90% H {bands['90%'][1]:.2f}"
 ], f'<div class="strike-tag">NIFTY WEEKLY {ce_strike} CE (ATM / 1-OTM)</div>')
 
-render_card("card-hdr-pe", "PUT ENGINE (GJR-GARCH + CQR | Downside)", [
-    f"Lock Status : Hour {res['target_hr']}:15 ({lock_txt})",
-    f"Vol / VRP   : GARCH {res['g_vol']:.3f}% | VRP {vrp_pts:+.1f} pts",
-    f"BUY PE (-50%): < {bands['50%'][0]:.2f} (5m Close)",
-    f"GATE (-68%) : {bands['68%'][0]:.2f} ({vrp_short})",
-    f"TARG (-90%) : {bands['90%'][0]:.2f} | Max 95%: {bands['95%'][0]:.2f}"
+render_card("card-hdr-pe", "PUT ENGINE (ORB Trend Breakdown + 90% H Reversal)", [
+    f"1. TREND BUY PE : 5m Close < {orb_lo:.2f} (10:15 ORB Low)",
+    f"   Trend Exit   : +28 pt SL | Trail 9-EMA after +35 pts",
+    f"2. REV BUY PE   : 5m Red Reject off 90% H ({bands['90%'][1]:.2f})",
+    f"   Reversal Tgt : {mid_50:.2f} (50% Midpoint) | SL: +25 pts",
+    f"Cloud Context   : 68% L {bands['68%'][0]:.2f} | 90% L {bands['90%'][0]:.2f}"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
+ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
+c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
 
-# --- 20-DAY STRATEGY DIAGNOSTIC BACKTEST (10:15 to 14:45 IST) ---
+for idx_i in range(len(df_c)):
+    ts_i = int(ist_epoch[idx_i])
+    c_pts.append({
+        "time": ts_i,
+        "open": round(float(df_c["Open"].iloc[idx_i]), 2),
+        "high": round(float(df_c["High"].iloc[idx_i]), 2),
+        "low": round(float(df_c["Low"].iloc[idx_i]), 2),
+        "close": round(float(df_c["Close"].iloc[idx_i]), 2)
+    })
+    u90_pts.append({"time": ts_i, "value": round(float(df_c["u90"].iloc[idx_i]), 2)})
+    d90_pts.append({"time": ts_i, "value": round(float(df_c["d90"].iloc[idx_i]), 2)})
+    u68_pts.append({"time": ts_i, "value": round(float(df_c["u68"].iloc[idx_i]), 2)})
+    d68_pts.append({"time": ts_i, "value": round(float(df_c["d68"].iloc[idx_i]), 2)})
+    u50_pts.append({"time": ts_i, "value": round(float(df_c["u50"].iloc[idx_i]), 2)})
+    d50_pts.append({"time": ts_i, "value": round(float(df_c["d50"].iloc[idx_i]), 2)})
+
+last_ts_i = int(ist_epoch[-1])
+for step in (1, 2, 3, 4):
+    fwd_ts = last_ts_i + step * 300
+    u90_pts.append({"time": fwd_ts, "value": round(bands["90%"][1], 2)})
+    d90_pts.append({"time": fwd_ts, "value": round(bands["90%"][0], 2)})
+    u68_pts.append({"time": fwd_ts, "value": round(bands["68%"][1], 2)})
+    d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
+    u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
+    d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
+
+html_tpl = """
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="_CDN_"></script>
+</head>
+<body style="margin:0;padding:4px;background:#ffffff;font-family:sans-serif;">
+<div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
+  <span style="color:#ab47bc;">■ 90% Cloud</span> &nbsp;
+  <span style="color:#2196f3;">■ 68% Cloud</span> &nbsp;
+  <span style="color:#263238;">■ 50% Box</span> &nbsp;
+  <span style="color:#d97706;">-- 10:15 ORB</span>
+</div>
+<div id="tv" style="width:100%;height:420px;"></div>
+<script>
+const el = document.getElementById('tv');
+const chart = LightweightCharts.createChart(el, {
+  width: el.clientWidth || 360,
+  height: 420,
+  layout: { background: { type: 'solid', color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
+  grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+  rightPriceScale: { borderColor: '#cbd5e1', autoScale: true },
+  timeScale: { borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+  handleScroll: { horzTouchDrag: true, vertTouchDrag: true },
+  handleScale: { pinch: true, axisPressedMouseMove: true, axisTouchDrag: true }
+});
+
+class CloudBandPrimitive {
+  constructor(upData, dnData, fillStyle) {
+    this._up = upData;
+    this._dn = dnData;
+    this._fill = fillStyle;
+  }
+  updateAllViews() {}
+  paneViews() {
+    return [{
+      renderer: () => ({
+        draw: (target) => {
+          target.useBitmapCoordinateSpace(scope => {
+            const ctx = scope.context;
+            const ts = chart.timeScale();
+            const series = this._series;
+            if (!series || this._up.length < 2) return;
+            ctx.save();
+            ctx.beginPath();
+            let started = false;
+            for (let i = 0; i < this._up.length; i++) {
+              const x = ts.timeToCoordinate(this._up[i].time);
+              const y = series.priceToCoordinate(this._up[i].value);
+              if (x !== null && y !== null) {
+                const bx = x * scope.horizontalPixelRatio;
+                const by = y * scope.verticalPixelRatio;
+                if (!started) { ctx.moveTo(bx, by); started = true; }
+                else ctx.lineTo(bx, by);
+              }
+            }
+            for (let i = this._dn.length - 1; i >= 0; i--) {
+              const x = ts.timeToCoordinate(this._dn[i].time);
+              const y = series.priceToCoordinate(this._dn[i].value);
+              if (x !== null && y !== null) {
+                ctx.lineTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
+              }
+            }
+            ctx.closePath();
+            ctx.fillStyle = this._fill;
+            ctx.fill();
+            ctx.restore();
+          });
+        }
+      })
+    }];
+  }
+  attached(param) { this._series = param.series; }
+}
+
+const u90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% H' });
+const d90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% L' });
+u90Line.setData(_U90_);
+d90Line.setData(_D90_);
+u90Line.attachPrimitive(new CloudBandPrimitive(_U90_, _D90_, 'rgba(171, 71, 188, 0.14)'));
+
+const u68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% H' });
+const d68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% L' });
+u68Line.setData(_U68_);
+d68Line.setData(_D68_);
+u68Line.attachPrimitive(new CloudBandPrimitive(_U68_, _D68_, 'rgba(33, 150, 243, 0.20)'));
+
+const u50Line = chart.addLineSeries({ color: '#263238', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+const d50Line = chart.addLineSeries({ color: '#263238', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+u50Line.setData(_U50_);
+d50Line.setData(_D50_);
+u50Line.attachPrimitive(new CloudBandPrimitive(_U50_, _D50_, 'rgba(38, 50, 56, 0.08)'));
+
+const candles = chart.addCandlestickSeries({
+  upColor: '#16a34a', downColor: '#dc2626', borderVisible: false,
+  wickUpColor: '#16a34a', wickDownColor: '#dc2626'
+});
+candles.setData(_C_);
+
+candles.createPriceLine({ price: _ORB_HI_, color: '#d97706', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'ORB H' });
+candles.createPriceLine({ price: _ORB_LO_, color: '#d97706', lineWidth: 2, lineStyle: 2, axisLabelVisible: true, title: 'ORB L' });
+
+chart.timeScale().setVisibleLogicalRange({ from: _FROM_, to: _TO_ });
+</script>
+</body>
+</html>
+"""
+
+p1 = "/".join(["https:/", "cdn.jsdelivr.net"])
+p2 = "/npm/lightweight-charts@4.1.3/"
+p3 = "dist/lightweight-charts.standalone.production.js"
+full_cdn = p1 + p2 + p3
+
+html_out = (html_tpl
+    .replace("_CDN_", full_cdn)
+    .replace("_U90_", json.dumps(u90_pts))
+    .replace("_D90_", json.dumps(d90_pts))
+    .replace("_U68_", json.dumps(u68_pts))
+    .replace("_D68_", json.dumps(d68_pts))
+    .replace("_U50_", json.dumps(u50_pts))
+    .replace("_D50_", json.dumps(d50_pts))
+    .replace("_C_", json.dumps(c_pts))
+    .replace("_ORB_HI_", str(round(orb_hi, 2)))
+    .replace("_ORB_LO_", str(round(orb_lo, 2)))
+    .replace("_FROM_", str(max(0, len(c_pts) - 75)))
+    .replace("_TO_", str(len(c_pts) + 4))
+)
 # --- 20-DAY INSTITUTIONAL OPTION-BUYER DIAGNOSTIC (SINGLE CLEAN BLOCK) ---
 def run_20d_diagnostic(df5):
     bt = df5.copy()
@@ -346,160 +523,6 @@ st.dataframe(bt_summary, use_container_width=True, hide_index=True)
 csv_bytes = bt_trades.to_csv(index=False).encode("utf-8")
 st.download_button("Download Full Trade Log CSV", data=csv_bytes, file_name="nifty_20d_trades.csv", mime="text/csv", use_container_width=True)
 
-
-df_c = res["chart_5m"].copy()
-ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
-
-c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
-
-for idx_i in range(len(df_c)):
-    ts_i = int(ist_epoch[idx_i])
-    c_pts.append({
-        "time": ts_i,
-        "open": round(float(df_c["Open"].iloc[idx_i]), 2),
-        "high": round(float(df_c["High"].iloc[idx_i]), 2),
-        "low": round(float(df_c["Low"].iloc[idx_i]), 2),
-        "close": round(float(df_c["Close"].iloc[idx_i]), 2)
-    })
-    u90_pts.append({"time": ts_i, "value": round(float(df_c["u90"].iloc[idx_i]), 2)})
-    d90_pts.append({"time": ts_i, "value": round(float(df_c["d90"].iloc[idx_i]), 2)})
-    u68_pts.append({"time": ts_i, "value": round(float(df_c["u68"].iloc[idx_i]), 2)})
-    d68_pts.append({"time": ts_i, "value": round(float(df_c["d68"].iloc[idx_i]), 2)})
-    u50_pts.append({"time": ts_i, "value": round(float(df_c["u50"].iloc[idx_i]), 2)})
-    d50_pts.append({"time": ts_i, "value": round(float(df_c["d50"].iloc[idx_i]), 2)})
-
-last_ts_i = int(ist_epoch[-1])
-for step in (1, 2, 3, 4):
-    fwd_ts = last_ts_i + step * 300
-    u90_pts.append({"time": fwd_ts, "value": round(bands["90%"][1], 2)})
-    d90_pts.append({"time": fwd_ts, "value": round(bands["90%"][0], 2)})
-    u68_pts.append({"time": fwd_ts, "value": round(bands["68%"][1], 2)})
-    d68_pts.append({"time": fwd_ts, "value": round(bands["68%"][0], 2)})
-    u50_pts.append({"time": fwd_ts, "value": round(bands["50%"][1], 2)})
-    d50_pts.append({"time": fwd_ts, "value": round(bands["50%"][0], 2)})
-
-html_tpl = """
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<script src="_CDN_"></script>
-</head>
-<body style="margin:0;padding:4px;background:#ffffff;font-family:sans-serif;">
-<div style="font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;">
-  <span style="color:#ab47bc;">■ 90% Cloud</span> &nbsp;
-  <span style="color:#2196f3;">■ 68% Cloud</span> &nbsp;
-  <span style="color:#263238;">■ 50% Chop Box</span> &nbsp;
-  <span style="color:#16a34a;">— 20D 5m Candles</span>
-</div>
-<div id="tv" style="width:100%;height:420px;"></div>
-<script>
-const el = document.getElementById('tv');
-const chart = LightweightCharts.createChart(el, {
-  width: el.clientWidth || 360,
-  height: 420,
-  layout: { background: { type: 'solid', color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
-  grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-  rightPriceScale: { borderColor: '#cbd5e1', autoScale: true },
-  timeScale: { borderColor: '#cbd5e1', timeVisible: true, secondsVisible: false, rightOffset: 4 },
-  handleScroll: { horzTouchDrag: true, vertTouchDrag: true },
-  handleScale: { pinch: true, axisPressedMouseMove: true, axisTouchDrag: true }
-});
-
-class CloudBandPrimitive {
-  constructor(upData, dnData, fillStyle) {
-    this._up = upData;
-    this._dn = dnData;
-    this._fill = fillStyle;
-  }
-  updateAllViews() {}
-  paneViews() {
-    return [{
-      renderer: () => ({
-        draw: (target) => {
-          target.useBitmapCoordinateSpace(scope => {
-            const ctx = scope.context;
-            const ts = chart.timeScale();
-            const series = this._series;
-            if (!series || this._up.length < 2) return;
-            ctx.save();
-            ctx.beginPath();
-            let started = false;
-            for (let i = 0; i < this._up.length; i++) {
-              const x = ts.timeToCoordinate(this._up[i].time);
-              const y = series.priceToCoordinate(this._up[i].value);
-              if (x !== null && y !== null) {
-                const bx = x * scope.horizontalPixelRatio;
-                const by = y * scope.verticalPixelRatio;
-                if (!started) { ctx.moveTo(bx, by); started = true; }
-                else ctx.lineTo(bx, by);
-              }
-            }
-            for (let i = this._dn.length - 1; i >= 0; i--) {
-              const x = ts.timeToCoordinate(this._dn[i].time);
-              const y = series.priceToCoordinate(this._dn[i].value);
-              if (x !== null && y !== null) {
-                ctx.lineTo(x * scope.horizontalPixelRatio, y * scope.verticalPixelRatio);
-              }
-            }
-            ctx.closePath();
-            ctx.fillStyle = this._fill;
-            ctx.fill();
-            ctx.restore();
-          });
-        }
-      })
-    }];
-  }
-  attached(param) { this._series = param.series; }
-}
-
-const u90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% H' });
-const d90Line = chart.addLineSeries({ color: '#ab47bc', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '90% L' });
-u90Line.setData(_U90_);
-d90Line.setData(_D90_);
-u90Line.attachPrimitive(new CloudBandPrimitive(_U90_, _D90_, 'rgba(171, 71, 188, 0.14)'));
-
-const u68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% H' });
-const d68Line = chart.addLineSeries({ color: '#2196f3', lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: '68% L' });
-u68Line.setData(_U68_);
-d68Line.setData(_D68_);
-u68Line.attachPrimitive(new CloudBandPrimitive(_U68_, _D68_, 'rgba(33, 150, 243, 0.20)'));
-
-const u50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% H' });
-const d50Line = chart.addLineSeries({ color: '#263238', lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: '50% L' });
-u50Line.setData(_U50_);
-d50Line.setData(_D50_);
-u50Line.attachPrimitive(new CloudBandPrimitive(_U50_, _D50_, 'rgba(38, 50, 56, 0.10)'));
-
-const candles = chart.addCandlestickSeries({
-  upColor: '#16a34a', downColor: '#dc2626', borderVisible: false,
-  wickUpColor: '#16a34a', wickDownColor: '#dc2626'
-});
-candles.setData(_C_);
-chart.timeScale().setVisibleLogicalRange({ from: _FROM_, to: _TO_ });
-</script>
-</body>
-</html>
-"""
-
-p1 = "/".join(["https:/", "cdn.jsdelivr.net"])
-p2 = "/npm/lightweight-charts@4.1.3/"
-p3 = "dist/lightweight-charts.standalone.production.js"
-full_cdn = p1 + p2 + p3
-
-html_out = (html_tpl
-    .replace("_CDN_", full_cdn)
-    .replace("_U90_", json.dumps(u90_pts))
-    .replace("_D90_", json.dumps(d90_pts))
-    .replace("_U68_", json.dumps(u68_pts))
-    .replace("_D68_", json.dumps(d68_pts))
-    .replace("_U50_", json.dumps(u50_pts))
-    .replace("_D50_", json.dumps(d50_pts))
-    .replace("_C_", json.dumps(c_pts))
-    .replace("_FROM_", str(max(0, len(c_pts) - 75)))
-    .replace("_TO_", str(len(c_pts) + 4))
-)
-
 components.html(html_out, height=460)
 st.markdown("<div style='height: 75px;'></div>", unsafe_allow_html=True)
+
