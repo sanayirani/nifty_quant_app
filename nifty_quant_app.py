@@ -192,7 +192,7 @@ def run_quant_backend():
     }
 
 
-st.markdown('<div class="term-title">GJR-GARCH-QR Hybrid Terminal</div>', unsafe_allow_html=True)
+st.markdown('<div class="term-title">GJR-GARCH-QR Trend Terminal</div>', unsafe_allow_html=True)
 
 manual_spot = st.number_input("Hourly Close / Live NIFTY Spot (0 = Auto Feed)", min_value=0.0, value=0.0, step=5.0, format="%.2f")
 
@@ -217,11 +217,6 @@ today_df = df_c[df_c["date"] == today_dt]
 orb_slice = today_df[today_df["hhmm"] <= 1010]
 orb_hi = float(orb_slice["High"].max()) if len(orb_slice) > 0 else float(today_df["High"].iloc[0])
 orb_lo = float(orb_slice["Low"].min()) if len(orb_slice) > 0 else float(today_df["Low"].iloc[0])
-mid_50 = 0.5 * (bands["50%"][0] + bands["50%"][1])
-
-last_bar = today_df.iloc[-1]
-prev_bar = today_df.iloc[-2] if len(today_df) > 1 else last_bar
-c_last, h_last, l_last, o_last = float(last_bar["Close"]), float(last_bar["High"]), float(last_bar["Low"]), float(last_bar["Open"])
 
 vix_90_pts = 2.0 * 1.645 * ((res["vix"] / np.sqrt(252.0 * 6.25)) / 100.0) * anchor_spot
 mod_90_pts = bands["90%"][1] - bands["90%"][0]
@@ -233,24 +228,21 @@ pe_strike = int(round(live_spot / 50.0) * 50)
 
 st.markdown(f'<div class="meta-line">Last Feed: {res["last_ts"]} ({live_spot:.2f}) | VIX: {res["vix"]:.2f} | ORB: {orb_lo:.1f}–{orb_hi:.1f}</div>', unsafe_allow_html=True)
 
-rej_90_up = (h_last >= bands["90%"][1]) and (c_last < bands["90%"][1]) and (c_last < o_last)
-rej_90_dn = (l_last <= bands["90%"][0]) and (c_last > bands["90%"][0]) and (c_last > o_last)
-
-if rej_90_dn:
-    st.markdown(f'<div class="banner-call">90% EXTREME REVERSAL CE - BOUNCE OFF {bands["90%"][0]:.1f} -> TGT {mid_50:.1f}</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE REVERSAL CE - SL: {min(l_last - 5.0, c_last - 25.0):.1f} | Midline Tgt: {mid_50:.1f}"
-elif rej_90_up:
-    st.markdown(f'<div class="banner-put">90% EXTREME REVERSAL PE - REJECTED {bands["90%"][1]:.1f} -> TGT {mid_50:.1f}</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE REVERSAL PE - SL: {max(h_last + 5.0, c_last + 25.0):.1f} | Midline Tgt: {mid_50:.1f}"
-elif live_spot > orb_hi:
-    st.markdown(f'<div class="banner-call">ORB TREND RUNNER CE ACTIVE - ABOVE {orb_hi:.1f} (TRAIL 9-EMA)</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE TREND CE - Init SL: {live_spot - 28.0:.1f} | Trail BE+9EMA after +35 pts"
-elif live_spot < orb_lo:
-    st.markdown(f'<div class="banner-put">ORB TREND RUNNER PE ACTIVE - BELOW {orb_lo:.1f} (TRAIL 9-EMA)</div>', unsafe_allow_html=True)
-    port_msg = f"ACTIVE TREND PE - Init SL: {live_spot + 28.0:.1f} | Trail BE+9EMA after +35 pts"
+if live_spot > orb_hi and live_spot <= bands["90%"][1]:
+    st.markdown(f'<div class="banner-call">TREND RUNNER CE ACTIVE - ABOVE ORB {orb_hi:.1f} (ROOM TO 90% H: {bands["90%"][1]:.1f})</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE LONG CE - Init SL: {live_spot - 28.0:.1f} | Trail BE+9EMA after +35 pts"
+elif live_spot > bands["90%"][1]:
+    st.markdown(f'<div class="banner-standby">EXTENDED ABOVE 90% H ({bands["90%"][1]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
+    port_msg = f"HOLD EXISTING CE ONLY - Price stretched beyond GARCH 90% ceiling"
+elif live_spot < orb_lo and live_spot >= bands["90%"][0]:
+    st.markdown(f'<div class="banner-put">TREND RUNNER PE ACTIVE - BELOW ORB {orb_lo:.1f} (ROOM TO 90% L: {bands["90%"][0]:.1f})</div>', unsafe_allow_html=True)
+    port_msg = f"ACTIVE LONG PE - Init SL: {live_spot + 28.0:.1f} | Trail BE+9EMA after +35 pts"
+elif live_spot < bands["90%"][0]:
+    st.markdown(f'<div class="banner-standby">EXTENDED BELOW 90% L ({bands["90%"][0]:.1f}) - HOLD RUNNERS / NO NEW CHASE</div>', unsafe_allow_html=True)
+    port_msg = f"HOLD EXISTING PE ONLY - Price stretched beyond GARCH 90% floor"
 else:
-    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE 10:15 ORB ({orb_lo:.1f} to {orb_hi:.1f}) | NO CHOP TRADES</div>', unsafe_allow_html=True)
-    port_msg = f"FLAT - Wait for 5m Close > {orb_hi:.1f} / < {orb_lo:.1f} OR 90% Cloud Rejection"
+    st.markdown(f'<div class="banner-standby">STANDBY - INSIDE 10:15 ORB ({orb_lo:.1f} to {orb_hi:.1f}) | FLAT</div>', unsafe_allow_html=True)
+    port_msg = f"FLAT - Waiting for 5m Close > {orb_hi:.1f} or < {orb_lo:.1f} ({vrp_short})"
 
 lock_txt = f"SHOCK ADAPT ({res['cal_window']}-bar)" if res["shock_mode"] else "NORMAL (50-bar Stable)"
 
@@ -258,26 +250,25 @@ def render_card(hdr_cls, title, lines, strike_line=""):
     body = "<br>".join(lines)
     st.markdown(f'<div class="state-card"><div class="{hdr_cls}">{title}</div><div class="mono-block">{body}</div>{strike_line}</div>', unsafe_allow_html=True)
 
-render_card("card-hdr-neutral", "HYBRID PORTFOLIO & REGIME STATE (+227 PT BACKTEST)", [
+render_card("card-hdr-neutral", "GARCH-FILTERED ORB TREND STATE", [
     port_msg,
-    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 | 50% Mid: {mid_50:.1f}"
+    f"Regime: {lock_txt} | Hour {res['target_hr']}:15 | VRP: {vrp_pts:+.0f} pts"
 ])
 
-render_card("card-hdr-ce", "CALL ENGINE (ORB Trend Breakout + 90% L Reversal)", [
-    f"1. TREND BUY CE : 5m Close > {orb_hi:.2f} (10:15 ORB High)",
-    f"   Trend Exit   : -28 pt SL | Trail 9-EMA after +35 pts",
-    f"2. REV BUY CE   : 5m Green Reject off 90% L ({bands['90%'][0]:.2f})",
-    f"   Reversal Tgt : {mid_50:.2f} (50% Midpoint) | SL: -25 pts",
-    f"Cloud Context   : 68% H {bands['68%'][1]:.2f} | 90% H {bands['90%'][1]:.2f}"
+render_card("card-hdr-ce", "CALL TREND ENGINE (ORB Breakout + GARCH Ceiling)", [
+    f"BUY CE Trigger  : 5m Close > {orb_hi:.2f} (10:15 ORB High)",
+    f"Exhaustion Gate : Only enter if Spot <= {bands['90%'][1]:.2f} (90% H)",
+    f"Initial Stop    : -28.0 Spot pts | Breakeven + 9-EMA Trail at +35 pts",
+    f"Hourly Targets  : 68% H {bands['68%'][1]:.2f} | 90% H {bands['90%'][1]:.2f} | Max +140 pts"
 ], f'<div class="strike-tag">NIFTY WEEKLY {ce_strike} CE (ATM / 1-OTM)</div>')
 
-render_card("card-hdr-pe", "PUT ENGINE (ORB Trend Breakdown + 90% H Reversal)", [
-    f"1. TREND BUY PE : 5m Close < {orb_lo:.2f} (10:15 ORB Low)",
-    f"   Trend Exit   : +28 pt SL | Trail 9-EMA after +35 pts",
-    f"2. REV BUY PE   : 5m Red Reject off 90% H ({bands['90%'][1]:.2f})",
-    f"   Reversal Tgt : {mid_50:.2f} (50% Midpoint) | SL: +25 pts",
-    f"Cloud Context   : 68% L {bands['68%'][0]:.2f} | 90% L {bands['90%'][0]:.2f}"
+render_card("card-hdr-pe", "PUT TREND ENGINE (ORB Breakdown + GARCH Floor)", [
+    f"BUY PE Trigger  : 5m Close < {orb_lo:.2f} (10:15 ORB Low)",
+    f"Exhaustion Gate : Only enter if Spot >= {bands['90%'][0]:.2f} (90% L)",
+    f"Initial Stop    : +28.0 Spot pts | Breakeven + 9-EMA Trail at +35 pts",
+    f"Hourly Targets  : 68% L {bands['68%'][0]:.2f} | 90% L {bands['90%'][0]:.2f} | Max -140 pts"
 ], f'<div class="strike-tag">NIFTY WEEKLY {pe_strike} PE (ATM / 1-OTM)</div>')
+
 ist_epoch = (df_c.index.tz_localize(None) - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")
 c_pts, u90_pts, d90_pts, u68_pts, d68_pts, u50_pts, d50_pts = [], [], [], [], [], [], []
 
@@ -445,43 +436,35 @@ def run_walkforward_audit(df5):
     bt["ema9"] = bt["Close"].ewm(span=9, adjust=False).mean()
     orb = bt[bt["hhmm"] <= 1010].groupby("date").agg(orb_hi=("High", "max"), orb_lo=("Low", "min"))
     bt = bt.join(orb, on="date")
-    bt["mid"] = 0.5 * (bt["u50"] + bt["d50"])
 
     all_days = sorted(pd.unique(bt["date"]))
     mid_cut = all_days[len(all_days) // 2]
 
     trades = []
     for dt, day_df in bt.groupby("date"):
-        pos, mode, entry_px, sl_px, tgt_px, entry_t = 0, "", 0.0, 0.0, 0.0, ""
-        orb_count = 0
+        pos, entry_px, sl_px, tgt_px, entry_t = 0, 0.0, 0.0, 0.0, ""
+        ce_done, pe_done = False, False
         for i in range(2, len(day_df)):
             prev_r = day_df.iloc[i - 1]
             row = day_df.iloc[i]
             hm = int(row["hhmm"])
-            c, h, l, o = float(row["Close"]), float(row["High"]), float(row["Low"]), float(row["Open"])
+            c, h, l = float(row["Close"]), float(row["High"]), float(row["Low"])
 
-            rej_90_up = (h >= float(row["u90"])) and (c < float(row["u90"])) and (c < o)
-            rej_90_dn = (l <= float(row["d90"])) and (c > float(row["d90"])) and (c > o)
-            orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (orb_count < 2)
-            orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (orb_count < 2)
+            orb_up = pd.notna(row["orb_hi"]) and (float(prev_r["Close"]) <= float(row["orb_hi"])) and (c > float(row["orb_hi"])) and (c <= float(row["u90"])) and (not ce_done)
+            orb_dn = pd.notna(row["orb_lo"]) and (float(prev_r["Close"]) >= float(row["orb_lo"])) and (c < float(row["orb_lo"])) and (c >= float(row["d90"])) and (not pe_done)
 
             if pos == 0 and 1015 <= hm <= 1430:
-                if rej_90_up:
-                    pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "90% REV", c, max(h + 5.0, c + 25.0), float(row["mid"]), str(row.name)
-                elif rej_90_dn:
-                    pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "90% REV", c, min(l - 5.0, c - 25.0), float(row["mid"]), str(row.name)
-                elif orb_up:
-                    pos, mode, entry_px, sl_px, tgt_px, entry_t = 1, "ORB TREND", c, c - 28.0, c + 140.0, str(row.name)
-                    orb_count += 1
+                if orb_up:
+                    pos, entry_px, sl_px, tgt_px, entry_t = 1, c, c - 28.0, c + 140.0, str(row.name)
+                    ce_done = True
                 elif orb_dn:
-                    pos, mode, entry_px, sl_px, tgt_px, entry_t = -1, "ORB TREND", c, c + 28.0, c - 140.0, str(row.name)
-                    orb_count += 1
+                    pos, entry_px, sl_px, tgt_px, entry_t = -1, c, c + 28.0, c - 140.0, str(row.name)
+                    pe_done = True
             elif pos != 0:
-                if mode == "ORB TREND":
-                    if pos == 1 and (h - entry_px) >= 35.0:
-                        sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
-                    elif pos == -1 and (entry_px - l) >= 35.0:
-                        sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
+                if pos == 1 and (h - entry_px) >= 35.0:
+                    sl_px = max(sl_px, entry_px + 5.0, float(prev_r["ema9"]) - 12.0)
+                elif pos == -1 and (entry_px - l) >= 35.0:
+                    sl_px = min(sl_px, entry_px - 5.0, float(prev_r["ema9"]) + 12.0)
 
                 exit_px, reason = None, ""
                 if pos == 1:
@@ -503,8 +486,8 @@ def run_walkforward_audit(df5):
                     net = ((exit_px - entry_px) if pos == 1 else (entry_px - exit_px)) - 2.0
                     trades.append({
                         "Date": dt, "Period": "Recent Half" if dt >= mid_cut else "Prior Half",
-                        "Engine": mode, "EntryTime": entry_t, "Dir": "CE" if pos == 1 else "PE",
-                        "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
+                        "Dir": "CE" if pos == 1 else "PE",
+                        "EntryTime": entry_t, "Entry": round(entry_px, 1), "Exit": round(exit_px, 1),
                         "ExitType": reason, "NetPts": round(net, 1)
                     })
                     pos = 0
@@ -512,11 +495,11 @@ def run_walkforward_audit(df5):
     tdf = pd.DataFrame(trades)
     rows = []
     for label, sub in [
-        (f"1. Full Walk-Forward ({len(all_days)}D)", tdf),
+        (f"1. Full 60D GARCH-ORB ({len(all_days)}D)", tdf),
         ("2. Prior Regime Half", tdf[tdf["Period"] == "Prior Half"] if len(tdf) else tdf),
         ("3. Recent Regime Half", tdf[tdf["Period"] == "Recent Half"] if len(tdf) else tdf),
-        ("4. 90% Reversal Engine Only", tdf[tdf["Engine"] == "90% REV"] if len(tdf) else tdf),
-        ("5. ORB Trend Engine Only", tdf[tdf["Engine"] == "ORB TREND"] if len(tdf) else tdf),
+        ("4. CE Breakouts Only", tdf[tdf["Dir"] == "CE"] if len(tdf) else tdf),
+        ("5. PE Breakdowns Only", tdf[tdf["Dir"] == "PE"] if len(tdf) else tdf),
     ]:
         n = len(sub)
         arr = sub["NetPts"].values if n > 0 else np.array([0.0])
@@ -528,6 +511,7 @@ def run_walkforward_audit(df5):
             "Trades": n,
         })
     return pd.DataFrame(rows), tdf
+
 
 st.markdown(f"#### {res['total_days']}-Day Strict Out-of-Sample Walk-Forward Audit")
 wf_summary, wf_trades = run_walkforward_audit(res["chart_5m"])
